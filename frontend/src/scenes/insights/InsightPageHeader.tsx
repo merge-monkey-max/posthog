@@ -20,10 +20,11 @@ import {
     isActorsQuery,
     isDataVisualizationNode,
     isEventsQuery,
+    isFunnelsQuery,
     isGroupsQuery,
     isInsightQueryNode,
 } from '~/queries/utils'
-import { AccessControlLevel, AccessControlResourceType, InsightLogicProps, ItemMode } from '~/types'
+import { AccessControlLevel, AccessControlResourceType, FunnelVizType, InsightLogicProps, ItemMode } from '~/types'
 
 import { InsightSidePanelContent } from './SidePanel/InsightSidePanelContent'
 import { getInsightIconTypeFromQuery, getOverrideWarningPropsForButton } from './utils'
@@ -56,6 +57,19 @@ export function InsightPageHeader({ insightLogicProps }: { insightLogicProps: In
     const canCreateAlertForInsight = areAlertsSupportedForInsight(query)
 
     const insightDisplayName = insight?.name || insight?.derived_name
+
+    // When viewing the time-to-convert histogram (drilled into from the funnel steps view),
+    // inject a back breadcrumb so users can return to the steps view.
+    const isTimeToConvertView =
+        isFunnelsQuery(query) && query.funnelsFilter?.funnelVizType === FunnelVizType.TimeToConvert
+    const timeToConvertBackBreadcrumb =
+        isTimeToConvertView && insight.short_id
+            ? {
+                  key: `insight-${insight.short_id}-steps`,
+                  name: 'Funnel steps',
+                  path: urls.insightView(insight.short_id),
+              }
+            : undefined
 
     const readDataMaxToolProps = useMemo(
         () =>
@@ -98,6 +112,7 @@ export function InsightPageHeader({ insightLogicProps }: { insightLogicProps: In
                 resourceType={{
                     type: getInsightIconTypeFromQuery(query),
                 }}
+                forceBackTo={timeToConvertBackBreadcrumb}
                 onNameChange={(name) => {
                     if (insightMode === ItemMode.Edit) {
                         setInsightMetadataLocal({ name })
