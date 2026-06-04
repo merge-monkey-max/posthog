@@ -88,6 +88,14 @@ pub const PROCESS_REQUEST_DURATION_SECONDS: &str = "cymbal_process_request_durat
 pub const PROCESS_BATCH_EVENTS: &str = "cymbal_process_batch_events";
 pub const PROCESS_IN_FLIGHT: &str = "cymbal_process_in_flight";
 
+// cymbal.process.v1 service observability metrics
+pub const PROCESS_SERVICE_STREAMS_TOTAL: &str = "cymbal_process_service_streams_total";
+pub const PROCESS_SERVICE_TERMINAL_OUTCOMES_TOTAL: &str =
+    "cymbal_process_service_terminal_outcomes_total";
+pub const PROCESS_SERVICE_ITEM_DURATION_SECONDS: &str =
+    "cymbal_process_service_item_duration_seconds";
+pub const PROCESS_SERVICE_IN_FLIGHT_ITEMS: &str = "cymbal_process_service_in_flight_items";
+
 // Spike detection metrics
 pub const SPIKE_INCREMENT_ISSUE_BUCKETS_TIME: &str = "cymbal_spike_increment_issue_buckets_time";
 pub const SPIKE_INCREMENT_TEAM_BUCKETS_TIME: &str = "cymbal_spike_increment_team_buckets_time";

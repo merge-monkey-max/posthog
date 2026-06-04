@@ -131,6 +131,22 @@ pub struct Config {
     #[envconfig(default = "60000")]
     pub process_slow_log_threshold_ms: u64,
 
+    // Bind address for the parallel cymbal.process.v1 gRPC API.
+    #[envconfig(from = "CYMBAL_PROCESS_GRPC_BIND_ADDR", default = "[::]:50062")]
+    pub process_grpc_bind_addr: String,
+
+    // Maximum concurrent Process streams per gRPC connection.
+    #[envconfig(from = "CYMBAL_PROCESS_GRPC_MAX_CONCURRENT_STREAMS", default = "128")]
+    pub process_grpc_max_concurrent_streams: usize,
+
+    // Process stream response buffer capacity.
+    #[envconfig(from = "CYMBAL_PROCESS_GRPC_STREAM_OUTPUT_BUFFER", default = "64")]
+    pub process_grpc_stream_output_buffer: usize,
+
+    // Global maximum number of gRPC Process items in flight.
+    #[envconfig(from = "CYMBAL_PROCESS_GRPC_MAX_IN_FLIGHT_ITEMS", default = "512")]
+    pub process_grpc_max_in_flight_items: usize,
+
     #[envconfig(default = "300")]
     pub team_cache_ttl_secs: u64,
 
