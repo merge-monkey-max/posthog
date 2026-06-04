@@ -13,7 +13,16 @@ const saveFeatureFlag = async (page: Page): Promise<void> => {
     )
     await saveButton.click()
     await responsePromise
+    // Wait for the GET request that loads the feature flags list after navigation
+    const listResponsePromise = page.waitForResponse(
+        (resp) =>
+            resp.url().includes('/api/projects') &&
+            resp.url().includes('/feature_flags') &&
+            resp.request().method() === 'GET' &&
+            resp.status() === 200
+    )
     await page.goto(urls.featureFlags())
+    await listResponsePromise
 }
 
 const expectFlagEnabled = async (page: Page, name: string): Promise<void> => {
