@@ -39249,6 +39249,19 @@ export namespace Schemas {
       metadata: TextReprMetadata;
     }
 
+    export interface TilePresentation {
+      readonly id: number;
+      readonly dashboard_id: number;
+      /** @nullable */
+      show_description?: boolean | null;
+      /**
+         * @maxLength 400
+         * @nullable
+         */
+      color?: string | null;
+      layouts?: unknown;
+    }
+
     export interface TopPage {
       /** Host for the page, if recorded. */
       host: string;
@@ -39319,6 +39332,21 @@ export namespace Schemas {
          * @nullable
          */
       color?: string | null;
+    }
+
+    export interface UpdateTileRequest {
+      /** ID of the dashboard tile to update. Use dashboard-get to look up tile IDs. */
+      tile_id: number;
+      /** Whether the tile's description is shown on the dashboard. Set false to hide it, true to show it. Omit to leave unchanged. */
+      show_description?: boolean;
+      /**
+         * New accent color name, empty string or null to clear. Omit to leave unchanged.
+         * @maxLength 400
+         * @nullable
+         */
+      color?: string | null;
+      /** New grid layout per breakpoint. Omit to leave the layout unchanged. */
+      layouts?: TileLayouts;
     }
 
     /**
@@ -40874,6 +40902,18 @@ export namespace Schemas {
 
 
     export const EnvironmentsDashboardsUpdateTextTileCreateFormat = {
+      Json: 'json',
+      Txt: 'txt',
+    } as const;
+
+    export type EnvironmentsDashboardsUpdateTileCreateParams = {
+    format?: EnvironmentsDashboardsUpdateTileCreateFormat;
+    };
+
+    export type EnvironmentsDashboardsUpdateTileCreateFormat = typeof EnvironmentsDashboardsUpdateTileCreateFormat[keyof typeof EnvironmentsDashboardsUpdateTileCreateFormat];
+
+
+    export const EnvironmentsDashboardsUpdateTileCreateFormat = {
       Json: 'json',
       Txt: 'txt',
     } as const;
@@ -46098,6 +46138,18 @@ export namespace Schemas {
 
 
     export const DashboardsUpdateTextTileCreateFormat = {
+      Json: 'json',
+      Txt: 'txt',
+    } as const;
+
+    export type DashboardsUpdateTileCreateParams = {
+    format?: DashboardsUpdateTileCreateFormat;
+    };
+
+    export type DashboardsUpdateTileCreateFormat = typeof DashboardsUpdateTileCreateFormat[keyof typeof DashboardsUpdateTileCreateFormat];
+
+
+    export const DashboardsUpdateTileCreateFormat = {
       Json: 'json',
       Txt: 'txt',
     } as const;
