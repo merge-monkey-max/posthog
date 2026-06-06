@@ -14,6 +14,8 @@ import { SceneDivider } from '~/layout/scenes/components/SceneDivider'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ProductIntentContext, ProductKey } from '~/queries/schema/schema-general'
 
+import { LogsViewerModal } from 'products/logs/frontend/components/LogsViewer/LogsViewerModal'
+
 import { TracingSetupPrompt } from './components/SetupPrompt/SetupPrompt'
 import { VirtualizedSpanList } from './components/VirtualizedSpanList/VirtualizedSpanList'
 import { TraceCompareFlame } from './TraceCompareFlame'
@@ -57,6 +59,7 @@ function TracingSceneContents(): JSX.Element {
         spansLoading,
         isTraceModalOpen,
         selectedTraceId,
+        linkedSpanId,
         sparklineData,
         sparklineLoading,
         totalSpansMatchingFilters,
@@ -212,7 +215,7 @@ function TracingSceneContents(): JSX.Element {
             >
                 <div className="relative min-h-32">
                     {isLoadingFullTrace && <SpinnerOverlay />}
-                    <TraceFlameChart spans={modalSpans} />
+                    <TraceFlameChart spans={modalSpans} highlightSpanId={linkedSpanId} />
                 </div>
             </LemonModal>
             <LemonModal
@@ -228,6 +231,7 @@ function TracingSceneContents(): JSX.Element {
                     initialSpanName={compareFlameSpanName}
                 />
             </LemonModal>
+            <LogsViewerModal />
         </SceneContent>
     )
 }

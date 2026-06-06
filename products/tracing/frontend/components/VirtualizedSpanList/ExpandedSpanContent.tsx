@@ -1,6 +1,7 @@
 import { formatDuration } from '../../TraceFlameChart'
 import { SPAN_KIND_LABELS, STATUS_CODE_LABELS } from '../../types'
 import type { Span } from '../../types'
+import { ViewLogsButton } from '../ViewLogsButton/ViewLogsButton'
 import { SpanAttributes } from './SpanAttributes'
 
 export interface ExpandedSpanContentProps {
@@ -28,6 +29,7 @@ export function ExpandedSpanContent({ span }: ExpandedSpanContentProps): JSX.Ele
 
     return (
         <div className="flex flex-col gap-2 p-2 bg-primary border-t border-border">
+            <ViewLogsButton span={span} className="self-end" />
             <SpanAttributes title="Attributes" attributes={attributes} emptyLabel="No attributes set on this span" />
             <SpanAttributes title="Span details" attributes={details} />
         </div>
