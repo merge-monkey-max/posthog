@@ -35,4 +35,12 @@ const meta: Meta = {
 export default meta
 
 type Story = StoryObj<{}>
-export const SessionAttributionExplorer: Story = {}
+// Snapshot across viewport widths to catch narrow-screen layout regressions in the explorer table.
+export const SessionAttributionExplorer: Story = {
+    parameters: {
+        testOptions: {
+            waitForSelector: '.LemonTable__boundary',
+            viewportWidths: ['narrow', 'medium', 'wide', 'superwide'],
+        },
+    },
+}
