@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import pytest
 from freezegun import freeze_time
 from posthog.test.base import (
     APIBaseTest,
@@ -17,6 +18,7 @@ from unittest import TestCase
 from django.utils.timezone import now
 
 from dateutil.relativedelta import relativedelta
+from rest_framework.exceptions import ValidationError
 
 from posthog.schema import (
     DateRange,
@@ -341,6 +343,12 @@ class ErrorTrackingQueryRunnerTestsMixin:
     def test_empty_search_query(self):
         results = self._calculate(searchQuery="probs not found")["results"]
         self.assertEqual(len(results), 0)
+
+    @freeze_time("2022-01-10T12:11:00")
+    def test_search_query_with_too_many_tokens_raises_validation_error(self):
+        # An over-long search string should surface a user-facing 400, not an unhandled exception.
+        with pytest.raises(ValidationError):
+            self._calculate(searchQuery=" ".join(str(i) for i in range(101)))
 
     @freeze_time("2022-01-10 12:11:00")
     @snapshot_clickhouse_queries
