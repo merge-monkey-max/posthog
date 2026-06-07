@@ -49,7 +49,7 @@ class PersonalAPIKey(ModelActivityMixin, models.Model):
     scoped_teams: ArrayField = ArrayField(models.IntegerField(), null=True)
     scoped_organizations: ArrayField = ArrayField(models.CharField(max_length=100), null=True)
 
-    # First-party gateway this key binds to; its slug is the $ai_gateway_slug
+    # Gateway this key binds to; its slug is the $ai_gateway_slug
     # attribution value. Null for ordinary keys.
     gateway = models.ForeignKey(
         "posthog.Gateway",
