@@ -291,6 +291,10 @@ export const SignalReportTaskRelationshipEnumApi = {
 export type TaskApiLatestRun = { [key: string]: unknown } | null
 
 export interface TaskApi {
+    /**
+     * Human-readable identifier with 'task_' prefix
+     * @pattern ^[a-z]{1,16}_[0-9A-Za-z]{22}$
+     */
     readonly id: string
     /** @nullable */
     readonly task_number: number | null
@@ -373,6 +377,10 @@ export interface PaginatedTaskListApi {
 export type PatchedTaskApiLatestRun = { [key: string]: unknown } | null
 
 export interface PatchedTaskApi {
+    /**
+     * Human-readable identifier with 'task_' prefix
+     * @pattern ^[a-z]{1,16}_[0-9A-Za-z]{22}$
+     */
     readonly id?: string
     /** @nullable */
     readonly task_number?: number | null
@@ -1720,6 +1728,10 @@ export interface TaskRunSummaryApi {
 }
 
 export interface TaskSummaryApi {
+    /**
+     * Human-readable identifier with 'task_' prefix
+     * @pattern ^[a-z]{1,16}_[0-9A-Za-z]{22}$
+     */
     readonly id: string
     readonly title: string
     /** @nullable */

@@ -25,6 +25,7 @@ from django.utils import timezone as django_timezone
 
 import structlog
 import posthoganalytics
+from django_display_ids.models import DisplayIDModel
 
 from posthog.event_usage import groups
 from posthog.helpers.encrypted_fields import EncryptedJSONStringField
@@ -54,7 +55,12 @@ def resolve_schema(schema: type[BaseModel] | dict) -> dict:
     return schema.model_json_schema()
 
 
-class Task(DeletedMetaFields, models.Model):
+class Task(DeletedMetaFields, DisplayIDModel):
+    # Setting display_id_prefix is all it takes to adopt Stripe-style IDs: the API serializes
+    # `id` as the prefixed display ID (e.g. "task_2aUyqjCzEIiEcYMKj7TZtw") encoding the UUID,
+    # and accepts it for lookups. No extra column, no migration, no serializer changes.
+    display_id_prefix = "task"
+
     class OriginProduct(models.TextChoices):
         ERROR_TRACKING = "error_tracking", "Error Tracking"
         EVAL_CLUSTERS = "eval_clusters", "Eval Clusters"

@@ -26747,6 +26747,10 @@ export namespace Schemas {
     export type TaskLatestRun = { [key: string]: unknown } | null;
 
     export interface Task {
+      /**
+         * Human-readable identifier with 'task_' prefix
+         * @pattern ^[a-z]{1,16}_[0-9A-Za-z]{22}$
+         */
       readonly id: string;
       /** @nullable */
       readonly task_number: number | null;
@@ -26961,6 +26965,10 @@ export namespace Schemas {
     }
 
     export interface TaskSummary {
+      /**
+         * Human-readable identifier with 'task_' prefix
+         * @pattern ^[a-z]{1,16}_[0-9A-Za-z]{22}$
+         */
       readonly id: string;
       readonly title: string;
       /** @nullable */
@@ -32916,6 +32924,10 @@ export namespace Schemas {
     export type PatchedTaskLatestRun = { [key: string]: unknown } | null;
 
     export interface PatchedTask {
+      /**
+         * Human-readable identifier with 'task_' prefix
+         * @pattern ^[a-z]{1,16}_[0-9A-Za-z]{22}$
+         */
       readonly id?: string;
       /** @nullable */
       readonly task_number?: number | null;
