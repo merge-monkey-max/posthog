@@ -263,6 +263,8 @@ export const dashboardLogic = kea<dashboardLogicType>([
         refreshDashboardItems: (payload: {
             action: RefreshDashboardItemsAction | DashboardLoadAction
             forceRefresh?: boolean
+            /** True only for the periodic auto-refresh interval, so it can skip permanently-forbidden tiles. */
+            isAutoRefresh?: boolean
         }) => payload,
         refreshDashboardWidgets: (payload: { tileIds: number[]; forceRefresh?: boolean }) => payload,
         setWidgetRunResults: (results: Record<number, DashboardWidgetRunResultApi>) => ({ results }),
@@ -1030,6 +1032,34 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 refreshDashboardItems: () => ({}),
                 abortQuery: () => ({}),
                 cancelDashboardRefresh: () => ({}),
+            },
+        ],
+        /**
+         * Short IDs of insight tiles that returned a permanent permission error (401/403).
+         * The periodic auto-refresh skips these so an open tab doesn't re-request forbidden
+         * tiles forever. A tile leaves the set as soon as it refreshes successfully (e.g. a
+         * single-tile refresh after access is granted), and the whole set is cleared on full
+         * dashboard load and on any user-initiated refresh — so a genuine access change is
+         * always picked up the next time the tile loads or the user acts.
+         */
+        forbiddenTiles: [
+            {} as Record<string, boolean>,
+            {
+                setRefreshError: (state, { shortId, error }) =>
+                    error instanceof ApiError && (error.status === 403 || error.status === 401)
+                        ? { ...state, [shortId]: true }
+                        : state,
+                setRefreshStatus: (state, { shortId, loading, queued }) => {
+                    // a successful refresh (not the loading/queued markers) clears the breaker
+                    if (loading || queued || !state[shortId]) {
+                        return state
+                    }
+                    const rest = { ...state }
+                    delete rest[shortId]
+                    return rest
+                },
+                loadDashboardSuccess: () => ({}),
+                refreshDashboardItems: (state, { isAutoRefresh }) => (isAutoRefresh ? state : {}),
             },
         ],
         columns: [
@@ -2322,7 +2352,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 actions.setRefreshError(insight.short_id, e)
             }
         },
-        refreshDashboardItems: async ({ action, forceRefresh }, breakpoint) => {
+        refreshDashboardItems: async ({ action, forceRefresh, isAutoRefresh }, breakpoint) => {
             const dashboardRefreshStartTime = performance.now()
             const isInitialLoad =
                 action === DashboardLoadAction.InitialLoad || action === DashboardLoadAction.InitialLoadWithVariables
@@ -2381,6 +2411,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                     lastDashboardRefresh,
                     isAnalyzing,
                     refreshAnalysisCacheKey,
+                    forbiddenTiles,
                 } = values
 
                 const fetchSyncInsightFunctions = sortedTilesToRefresh.map((tile) => async () => {
@@ -2388,6 +2419,16 @@ export const dashboardLogic = kea<dashboardLogicType>([
                     const queryId = uuid()
                     const queryStartTime = performance.now()
                     const dashboardId: number = props.id
+
+                    // Circuit breaker: on the periodic auto-refresh, don't re-request a tile that
+                    // previously returned a permission error — an open tab would otherwise hammer
+                    // forbidden tiles forever. Keep the errored status visible and skip the network
+                    // call. A user-initiated refresh clears `forbiddenTiles` and tries again.
+                    if (isAutoRefresh && forbiddenTiles[insight.short_id]) {
+                        actions.setRefreshError(insight.short_id)
+                        tilesErroredCount++
+                        return
+                    }
 
                     // Set insight as refreshing
                     actions.setRefreshStatus(insight.short_id, true, true)
@@ -2742,6 +2783,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                     actions.refreshDashboardItems({
                         action: RefreshDashboardItemsAction.Refresh,
                         forceRefresh: true,
+                        isAutoRefresh: true,
                     })
                 }
                 cache.disposables.add(() => {
@@ -2749,6 +2791,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                         actions.refreshDashboardItems({
                             action: RefreshDashboardItemsAction.Refresh,
                             forceRefresh: true,
+                            isAutoRefresh: true,
                         })
                     }, values.autoRefresh.interval * 1000)
                     return () => clearInterval(intervalId)
