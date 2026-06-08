@@ -1954,7 +1954,10 @@ export type RefreshType =
 export type EndpointQueryNode = TrendsQuery | RetentionQuery | LifecycleQuery | WebStatsTableQuery | WebOverviewQuery
 
 export interface EndpointRequest {
+    /** URL-safe slug used in the endpoint URL. If omitted, it is derived from display_name. */
     name?: string
+    /** Human-readable display name. If the slug (name) is omitted, it is derived from this. */
+    display_name?: string
     description?: string
     query?: HogQLQuery | EndpointQueryNode
     is_active?: boolean
@@ -6351,11 +6354,6 @@ export enum DashboardAutoRefreshInterval {
 /** Subscriptions a free-tier team may create. */
 export enum SubscriptionFreeTierLimit {
     COUNT = 5,
-}
-
-/** Maximum length, in characters, of an AI subscription prompt. */
-export enum SubscriptionAIPromptMaxLength {
-    CHARACTERS = 4000,
 }
 
 export type UsageMetricFormat = 'numeric' | 'currency'

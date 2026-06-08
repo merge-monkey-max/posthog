@@ -7,7 +7,6 @@ from typing import Any
 import structlog
 from temporalio import activity
 
-from posthog.temporal.common.utils import close_db_connections
 from posthog.temporal.oauth import PosthogMcpScopes
 
 from products.tasks.backend.models import TaskRun
@@ -46,7 +45,6 @@ class SendFollowupToSandboxInput:
 
 
 @activity.defn
-@close_db_connections
 def send_followup_to_sandbox(input: SendFollowupToSandboxInput) -> None:
     """Send a follow-up user message to the sandbox and write result markers to Redis.
 
