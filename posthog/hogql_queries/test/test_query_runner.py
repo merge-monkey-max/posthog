@@ -37,19 +37,28 @@ from posthog.schema import (
     TrendsQuery,
 )
 
+from posthog.hogql import ast
 from posthog.hogql.constants import LimitContext
 
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
+from posthog.constants import AvailableFeature
 from posthog.hogql_queries.insights.trends.trends_query_runner import TrendsQueryRunner
 from posthog.hogql_queries.query_runner import (
     ExecutionMode,
     QueryRunner,
+    QueryRunnerWithHogQLContext,
     get_query_runner,
     shared_insights_execution_mode,
 )
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
+from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team, WeekStartDay
 from posthog.rbac.user_access_control import UserAccessControlError
+
+try:
+    from ee.models.rbac.access_control import AccessControl
+except ImportError:
+    pass
 from posthog.slo.types import SloOutcome
 
 from products.customer_analytics.backend.constants import DEFAULT_ACTIVITY_EVENT
@@ -1213,3 +1222,138 @@ class TestSharedInsightsExecutionMode(BaseTest):
         last_refresh = None if last_refresh_offset is None else datetime.now(UTC) - last_refresh_offset
         result = shared_insights_execution_mode(execution_mode, last_refresh=last_refresh)
         self.assertEqual(result, expected_mode)
+
+
+@pytest.mark.ee
+class TestQueryRunnerAccessControlFingerprint(BaseTest):
+    """The HogQL cache key must partition on object- and resource-level access control, otherwise
+    two users with different visibility could share a cached (filtered) result."""
+
+    def setUp(self):
+        super().setUp()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
+        ]
+        self.organization.save()
+        # Object/resource AC only applies to non-admins.
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+
+    def tearDown(self):
+        super().tearDown()
+        cache.clear()
+
+    def _runner(self, user):
+        class _CtxRunner(QueryRunnerWithHogQLContext):
+            query: TheTestQuery
+            cached_response: TheTestCachedBasicQueryResponse
+
+            def _calculate(self):
+                return TheTestBasicQueryResponse(results=[])
+
+            def to_query(self) -> ast.SelectQuery:
+                return ast.SelectQuery(select=[])
+
+            def _refresh_frequency(self) -> timedelta:
+                return timedelta(minutes=4)
+
+            def _is_stale(self, last_refresh, lazy: bool = False, *args, **kwargs) -> bool:
+                return False
+
+        return _CtxRunner(query={"some_attr": "bla"}, team=self.team, user=user)
+
+    def _ac(self, resource, resource_id=None, access_level="none", organization_member=None):
+        ac, _ = AccessControl.objects.get_or_create(
+            team=self.team, resource=resource, resource_id=resource_id, organization_member=organization_member
+        )
+        ac.access_level = access_level
+        ac.save()
+        return ac
+
+    def test_resource_grant_changes_cache_key(self):
+        self._ac(resource="notebook", access_level="none")
+        key_denied = self._runner(self.user).get_cache_key()
+
+        self._ac(resource="notebook", access_level="editor")
+        key_granted = self._runner(self.user).get_cache_key()
+
+        assert key_denied != key_granted
+
+    def test_object_grant_changes_cache_key(self):
+        from products.notebooks.backend.models import Notebook
+
+        # Resource-level access granted so we isolate the object-level effect.
+        self._ac(resource="notebook", access_level="editor")
+        notebook = Notebook.objects.create(team=self.team, created_by=self.user, title="N")
+
+        blocking_ac = self._ac(
+            resource="notebook",
+            resource_id=str(notebook.id),
+            access_level="none",
+            organization_member=self.organization_membership,
+        )
+        runner = self._runner(self.user)
+        assert "restricted_objects" in runner.get_cache_payload()
+        key_blocked = runner.get_cache_key()
+
+        blocking_ac.delete()
+        key_unblocked = self._runner(self.user).get_cache_key()
+
+        assert key_blocked != key_unblocked
+
+    def test_admin_and_no_user_produce_no_restriction_keys(self):
+        self._ac(resource="notebook", access_level="none")
+
+        # Org admin bypasses object/resource AC.
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        admin_payload = self._runner(self.user).get_cache_payload()
+        assert "restricted_objects" not in admin_payload
+        assert "restricted_resources" not in admin_payload
+
+        # No user -> no UserAccessControl on the database.
+        no_user_payload = self._runner(None).get_cache_payload()
+        assert "restricted_objects" not in no_user_payload
+        assert "restricted_resources" not in no_user_payload
+
+    def test_run_issues_bounded_access_control_queries(self):
+        """End-to-end: building the database (schema filtering) plus computing the cache key issues
+        exactly two access-control queries - one for property-level AC and one shared bulk fetch for
+        resource/object AC - regardless of how many resources/objects/system tables exist. Schema
+        filtering must reuse the fingerprint's UserAccessControl, not issue its own ee_accesscontrol
+        query."""
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        from products.access_control.backend.property_access_control import restriction_cache_scope
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self._ac(resource="notebook", access_level="none")
+
+        with (
+            mock.patch("posthog.hogql.database.database.posthoganalytics.feature_enabled", return_value=True),
+            restriction_cache_scope(),
+            CaptureQueriesContext(connection) as ctx,
+        ):
+            runner = self._runner(self.user)
+            runner.get_cache_key()
+
+        # Guard against a false pass: prove schema filtering actually ran and consulted access control
+        # (it removed the notebook-scoped system table for this denied user). Without this, a single
+        # ee_accesscontrol query could come from the fingerprint alone and the "shared fetch" claim
+        # would be untested.
+        assert "system.notebooks" in runner.database._denied_tables
+
+        sqls = [q["sql"] for q in ctx.captured_queries]
+        resource_object_ac = [s for s in sqls if "ee_accesscontrol" in s]
+        property_ac = [s for s in sqls if "access_control_propertyaccesscontrol" in s]
+
+        # One shared bulk fetch for resource/object AC (schema filtering + fingerprint), one for property AC.
+        assert len(resource_object_ac) == 1, resource_object_ac
+        assert len(property_ac) == 1, property_ac

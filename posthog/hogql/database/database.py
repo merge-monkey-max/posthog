@@ -597,15 +597,12 @@ class Database(BaseModel):
             name for name in self._warehouse_table_names if name not in hidden_direct_name_collisions
         ]
 
-    def _filter_system_tables_for_user(self, user: "User", team: "Team") -> None:
+    def _filter_system_tables_for_user(self) -> None:
         """Remove system tables user doesn't have resource access to."""
-        from posthog.models import OrganizationMembership
-        from posthog.rbac.user_access_control import NO_ACCESS_LEVEL, UserAccessControl
+        # Always set by create_for on the user-present path (the only caller of this method).
+        assert self.user_access_control is not None
 
-        self.user_access_control = UserAccessControl(user=user, team=team)
-
-        org_membership = self.user_access_control._organization_membership
-        if org_membership and org_membership.level >= OrganizationMembership.Level.ADMIN:
+        if self.user_access_control.is_organization_admin:
             return
 
         system_node = self.tables.children.get("system")
@@ -618,8 +615,7 @@ class Database(BaseModel):
             if not isinstance(table, PostgresTable) or table.access_scope is None:
                 continue  # Not access-controlled, keep it
 
-            access_level = self.user_access_control.access_level_for_resource(table.access_scope)
-            if access_level and access_level != NO_ACCESS_LEVEL:
+            if self.user_access_control.has_resource_access(table.access_scope):
                 continue  # User has access, keep it
 
             # No access - remove from schema
@@ -891,6 +887,7 @@ class Database(BaseModel):
         from posthog.hogql.query import create_default_modifiers_for_team
 
         from posthog.models import Team
+        from posthog.rbac.user_access_control import UserAccessControl
 
         from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
         from products.data_tools.backend.models.join import DataWarehouseJoin
@@ -952,6 +949,12 @@ class Database(BaseModel):
                 if direct_source is not None:
                     database._direct_connection_metadata = direct_source.connection_metadata
 
+        # Build the UserAccessControl once here so schema filtering and the query cache
+        # fingerprint resolve access against one shared, preloaded instance.
+        # Anonymous contexts (no user) have no access control.
+        if user is not None:
+            database.user_access_control = UserAccessControl(user=user, team=team)
+
         with timings.measure("filter_system_tables_for_user", emit_span=True):
             if team is not None:
                 is_hogql_access_control_enabled = posthoganalytics.feature_enabled(
@@ -966,7 +969,7 @@ class Database(BaseModel):
                 )
                 if is_hogql_access_control_enabled:
                     if user is not None:
-                        database._filter_system_tables_for_user(user, team)
+                        database._filter_system_tables_for_user()
                     else:
                         database._filter_all_scoped_system_tables()
 
