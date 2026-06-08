@@ -98,6 +98,15 @@ export type CdpConfig = ClickhouseConfig & {
     HOG_INVOCATION_RESULTS_TOPIC: string
     HOG_INVOCATION_RESULTS_PRODUCER: CdpProducerName
     HOG_INVOCATION_RESULTS_ENABLED: boolean
+    // Base URL of a Warpstream agent's HTTP endpoint (e.g. http://agent:8080) on
+    // the cyclotron cluster. The rerun path resolves `invocation_globals` by
+    // reference — reading each row's (partition, offset) and fetching the
+    // original message from this endpoint — since the globals are no longer
+    // stored in ClickHouse. Reruns require this to be set (and the results topic
+    // retention to be >= the table TTL so the whole window is fetchable).
+    HOG_INVOCATION_RESULTS_WARPSTREAM_HTTP_URL: string
+    HOG_INVOCATION_RESULTS_WARPSTREAM_HTTP_USERNAME: string
+    HOG_INVOCATION_RESULTS_WARPSTREAM_HTTP_PASSWORD: string
     HOG_INVOCATION_RERUN_MAX_COUNT: number
     // How many rerun wrapper jobs the worker dequeues per cyclotron-v2 poll.
     // Kept small by default — each job runs a full ClickHouse query per page.
@@ -212,6 +221,13 @@ export function getDefaultCdpConfig(): CdpConfig {
         // Off by default — flip to true once the table is migrated and we want to start writing.
         // Per-team rollout still happens at the call site.
         HOG_INVOCATION_RESULTS_ENABLED: isDevEnv() ? true : false,
+        // Dev points at the local Warpstream Agent's HTTP port (`warpstream:18080`
+        // — see docker-compose.dev.yml). Test mirrors dev so the rerun integration
+        // tests resolve globals via the real `/v1/kafka/fetch` endpoint instead of
+        // a mock. Prod stays empty until the env var is wired explicitly.
+        HOG_INVOCATION_RESULTS_WARPSTREAM_HTTP_URL: isDevEnv() || isTestEnv() ? 'http://warpstream:18080' : '',
+        HOG_INVOCATION_RESULTS_WARPSTREAM_HTTP_USERNAME: '',
+        HOG_INVOCATION_RESULTS_WARPSTREAM_HTTP_PASSWORD: '',
         // Hard cap on rows a single rerun wrapper job will drain. Mirrors the
         // Django serializer's HOG_INVOCATION_RERUN_MAX_COUNT (same env var).
         HOG_INVOCATION_RERUN_MAX_COUNT: 10000,

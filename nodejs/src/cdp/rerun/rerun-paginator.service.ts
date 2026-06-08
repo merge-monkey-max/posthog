@@ -2,6 +2,7 @@ import { ClickHouseClient } from '@clickhouse/client'
 import { DateTime } from 'luxon'
 import { Counter } from 'prom-client'
 
+import { parseJSON } from '../../utils/json-parse'
 import { logger } from '../../utils/logger'
 import { CyclotronJobConflictError } from '../services/cyclotron-v2'
 import { createHogFlowInvocation } from '../services/hogflows/hogflow-executor.service'
@@ -14,6 +15,7 @@ import {
     HogInvocationResultsService,
     decodeInvocationGlobals,
 } from '../services/monitoring/hog-invocation-results.service'
+import { WarpstreamHttpFetchService } from '../services/warpstream-http-fetch.service'
 import {
     CyclotronJobInvocation,
     CyclotronJobInvocationHogFlow,
@@ -65,7 +67,11 @@ interface InvocationRow {
     attempts: number
     last_scheduled_at: string
     first_scheduled_at: string
-    invocation_globals: string
+    // (partition, offset) of this invocation's lifecycle message in the results
+    // topic — `_partition`/`_offset` on the row. The globals are no longer stored
+    // in ClickHouse; they're fetched from the topic via Warpstream by this ref.
+    globals_partition: number
+    globals_offset: number
 }
 
 export interface PageOutcome {
@@ -111,7 +117,12 @@ export class RerunPaginatorService {
         private jobQueues: RerunJobQueues,
         private monitoringService: HogFunctionMonitoringService,
         // Mirror of the Django serializer cap (HOG_INVOCATION_RERUN_MAX_COUNT env var).
-        private maxCount: number
+        private maxCount: number,
+        // Optional by-reference globals resolver. When set (and a row carries a
+        // usable offset ref), the paginator fetches `invocation_globals` from the
+        // results topic via Warpstream instead of reading the ClickHouse column.
+        private globalsFetcher: WarpstreamHttpFetchService | null = null,
+        private globalsTopic: string = ''
     ) {}
 
     /**
@@ -396,7 +407,8 @@ export class RerunPaginatorService {
                     invocation_id,
                     argMax(parent_run_id, version)         AS parent_run_id,
                     argMax(attempts, version)              AS attempts,
-                    argMax(invocation_globals, version)    AS invocation_globals,
+                    argMax(_partition, version)            AS globals_partition,
+                    argMax(_offset, version)               AS globals_offset,
                     argMax(first_scheduled_at, version)    AS first_scheduled_at,
                     max(scheduled_at)                      AS last_scheduled_at
                 FROM hog_invocation_results
@@ -441,6 +453,11 @@ export class RerunPaginatorService {
     ): Promise<{ queued: number; skipped: number; queuedInvocations: CyclotronJobInvocation[] }> {
         const maxAttempts = state.request.filter.max_attempts
 
+        // Resolve every row's globals for the whole page in one batched Warpstream
+        // fetch. The globals aren't stored in ClickHouse — a row whose message
+        // can't be fetched (aged out of topic retention) is skipped below.
+        const resolvedGlobals = await this.resolveGlobalsByReference(rows)
+
         // Rehydrate the whole page concurrently — `addGroupsToGlobals` and the
         // hog function manager are LazyLoader-backed and batch their DB lookups
         // across concurrent callers, so a sequential loop would defeat that.
@@ -450,12 +467,18 @@ export class RerunPaginatorService {
                     counterRerunInvocationsSkipped.labels(state.function_kind, 'over_max_attempts').inc()
                     return null
                 }
+                const invocationGlobalsRaw = resolvedGlobals.get(row.invocation_id)
+                if (invocationGlobalsRaw === undefined) {
+                    counterRerunInvocationsSkipped.labels(state.function_kind, 'globals_unavailable').inc()
+                    return null
+                }
                 try {
                     const invocation = await this.rehydrateInvocation(
                         teamId,
                         state.function_kind,
                         state.function_id,
-                        row
+                        row,
+                        invocationGlobalsRaw
                     )
                     if (!invocation) {
                         counterRerunInvocationsSkipped.labels(state.function_kind, 'rehydrate_failed').inc()
@@ -492,15 +515,60 @@ export class RerunPaginatorService {
         }
     }
 
+    /**
+     * Resolve each row's `invocation_globals` by reference from the results
+     * topic. Returns invocation_id -> the stored `invocation_globals` field
+     * (still gzip+base64'd — `decodeInvocationGlobals` handles that). Rows whose
+     * message can't be fetched (no fetcher configured, or the message aged out of
+     * topic retention) are absent and get skipped by the caller.
+     */
+    private async resolveGlobalsByReference(rows: InvocationRow[]): Promise<Map<string, string>> {
+        const resolved = new Map<string, string>()
+        if (!this.globalsFetcher || !this.globalsTopic || rows.length === 0) {
+            return resolved
+        }
+        // Every row carries a genuine (partition, offset) from its lifecycle
+        // message — offset 0 is valid (first message on a partition), so we don't
+        // filter it. The invocation_id check below guards correctness.
+        const refs = rows.map((r) => ({ partition: r.globals_partition, offset: r.globals_offset }))
+
+        const records = await this.globalsFetcher.fetchRecords(this.globalsTopic, refs)
+        for (const row of rows) {
+            const value = records.get(`${row.globals_partition}:${row.globals_offset}`)
+            if (!value) {
+                continue
+            }
+            try {
+                const message = parseJSON(value.toString('utf8')) as {
+                    invocation_id?: string
+                    invocation_globals?: string
+                }
+                // Guard against a retention-evicted offset being reused by an
+                // unrelated message: only trust a record whose invocation_id
+                // matches the row we asked for. Empty globals (a running-row
+                // message) are ignored — only terminal rows carry them.
+                if (message.invocation_id === row.invocation_id && message.invocation_globals) {
+                    resolved.set(row.invocation_id, message.invocation_globals)
+                }
+            } catch {
+                // Malformed message — skip; the invocation just won't rerun.
+            }
+        }
+        return resolved
+    }
+
     private async rehydrateInvocation(
         teamId: number,
         functionKind: RerunFunctionKind,
         functionId: string,
-        row: InvocationRow
+        row: InvocationRow,
+        // The `invocation_globals` field (gzip+base64 or legacy raw JSON), fetched
+        // by reference from the results topic via Warpstream.
+        invocationGlobalsRaw: string
     ): Promise<CyclotronJobInvocation | null> {
         let parsedGlobals: unknown
         try {
-            parsedGlobals = await decodeInvocationGlobals(row.invocation_globals)
+            parsedGlobals = await decodeInvocationGlobals(invocationGlobalsRaw)
         } catch {
             return null
         }

@@ -46,9 +46,16 @@ def HOG_INVOCATION_RESULTS_ENGINE() -> ReplacingMergeTree:
     )
 
 
-# Kafka payload column list (no CODEC clauses — ZSTD applies on the storage
-# side only). Reused between the Kafka engine table, the MV projection, and
-# the distributed read alias.
+# Columns persisted on the data table and exposed via the distributed read
+# alias.
+#
+# `invocation_globals` is kept on the table, but the MV no longer writes it:
+# the globals also travel in the results Kafka topic (the producer still sends
+# them in the message), and reruns fetch them back by (partition, offset) from
+# Warpstream's HTTP fetch endpoint — see the rerun paginator. The Kafka engine's
+# virtual `_partition`/`_offset` (materialized via `KAFKA_COLUMNS_WITH_PARTITION`)
+# record the coordinates of each row's own lifecycle message. New rows leave
+# `invocation_globals` empty; existing rows retain whatever was written before.
 #
 # `first_scheduled_at` is set by the producer to the *original* cyclotron-
 # scheduled time and carried unchanged through retries. The ReplacingMergeTree
@@ -56,7 +63,7 @@ def HOG_INVOCATION_RESULTS_ENGINE() -> ReplacingMergeTree:
 # scheduled time with `min(scheduled_at)` post-merge — every lifecycle row
 # for a given invocation carries this column verbatim so `argMax(..., version)`
 # returns it correctly regardless of merge state.
-HOG_INVOCATION_RESULTS_KAFKA_COLUMNS = """
+HOG_INVOCATION_RESULTS_STORED_COLUMNS = """
     team_id Int64,
     function_kind LowCardinality(String),
     function_id String,
@@ -81,9 +88,17 @@ HOG_INVOCATION_RESULTS_KAFKA_COLUMNS = """
 """.strip()
 
 
-# The actual data lives on AUX. ZSTD on the two large String columns. Skipping
-# indexes match the listing/replay query shape — see the runs-v2 logic for
-# the canonical select.
+# The Kafka engine table has the same column set as the data table — it parses
+# `invocation_globals` off each message (the producer keeps sending it; the topic
+# is the source of truth for globals). The MV reads every column EXCEPT that one,
+# so `invocation_globals` is parsed but not written into the data table.
+HOG_INVOCATION_RESULTS_KAFKA_COLUMNS = HOG_INVOCATION_RESULTS_STORED_COLUMNS
+
+
+# The actual data lives on AUX. Skipping indexes match the listing/replay query
+# shape — see the runs-v2 logic for the canonical select. `_partition`/`_offset`
+# (from KAFKA_COLUMNS_WITH_PARTITION) double as the by-reference globals pointer
+# the rerun paginator reads back.
 HOG_INVOCATION_RESULTS_DATA_TABLE_SQL = lambda: (
     f"""
 CREATE TABLE IF NOT EXISTS {HOG_INVOCATION_RESULTS_DATA_TABLE}
@@ -132,7 +147,7 @@ DISTRIBUTED_HOG_INVOCATION_RESULTS_TABLE_SQL = lambda: (
     f"""
 CREATE TABLE IF NOT EXISTS {HOG_INVOCATION_RESULTS_TABLE}
 (
-    {HOG_INVOCATION_RESULTS_KAFKA_COLUMNS}
+    {HOG_INVOCATION_RESULTS_STORED_COLUMNS}
     {KAFKA_COLUMNS_WITH_PARTITION}
 )
 ENGINE = {Distributed(data_table=HOG_INVOCATION_RESULTS_DATA_TABLE, cluster=settings.CLICKHOUSE_AUX_CLUSTER)}
@@ -193,9 +208,13 @@ AS SELECT
     event_uuid,
     distinct_id,
     person_id,
-    invocation_globals,
     version,
     is_deleted,
+    -- `invocation_globals` is intentionally NOT selected: the column stays on the
+    -- table but the MV no longer writes it, so new rows leave it empty. It's
+    -- parsed off the message but not persisted — `_partition`/`_offset` are the
+    -- by-reference pointer back to this message in the results topic, read on
+    -- rerun.
     _timestamp,
     _offset,
     _partition
@@ -229,7 +248,6 @@ INSERT INTO {HOG_INVOCATION_RESULTS_DATA_TABLE} (
     event_uuid,
     distinct_id,
     person_id,
-    invocation_globals,
     version,
     is_deleted,
     _timestamp,
@@ -255,7 +273,6 @@ SELECT
     %(event_uuid)s,
     %(distinct_id)s,
     %(person_id)s,
-    %(invocation_globals)s,
     %(version)s,
     %(is_deleted)s,
     now(),

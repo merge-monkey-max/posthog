@@ -10,6 +10,7 @@ import { RERUN_QUEUE_NAME, RerunJobState } from '../rerun/rerun-job.types'
 import { RerunJobQueues, RerunPaginatorService } from '../rerun/rerun-paginator.service'
 import { CyclotronV2Worker } from '../services/cyclotron-v2'
 import { CyclotronV2DequeuedJob } from '../services/cyclotron-v2/types'
+import { WarpstreamHttpFetchService } from '../services/warpstream-http-fetch.service'
 import { CdpConsumerBase, CdpConsumerBaseDeps } from './cdp-base.consumer'
 
 // Heartbeat interval — the cyclotron-v2 lock timeout is 30s by default, send
@@ -47,12 +48,22 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
     private jobQueues: RerunJobQueues
     private paginator: RerunPaginatorService | null = null
     private clickhouseClient: ClickHouseClient | null = null
+    private injectedGlobalsFetcher?: WarpstreamHttpFetchService
 
-    constructor(config: PluginsServerConfig, deps: CdpConsumerBaseDeps, jobQueues: RerunJobQueues) {
+    constructor(
+        config: PluginsServerConfig,
+        deps: CdpConsumerBaseDeps,
+        jobQueues: RerunJobQueues,
+        // Test seam: in production the worker builds its globals fetcher from
+        // config (the Warpstream HTTP endpoint); tests inject a Kafka-backed
+        // fetcher so reruns can resolve globals without a real Warpstream agent.
+        globalsFetcher?: WarpstreamHttpFetchService
+    ) {
         super(config, deps)
         // Used by the paginator to re-enqueue rehydrated invocations as it
         // pages — hog functions to kafka, hog flows to postgres-v2.
         this.jobQueues = jobQueues
+        this.injectedGlobalsFetcher = globalsFetcher
     }
 
     override async start(): Promise<void> {
@@ -91,6 +102,13 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
                 : {}),
         })
 
+        // By-reference globals resolver. The globals aren't stored in ClickHouse,
+        // so reruns need a Warpstream HTTP endpoint to fetch them from the results
+        // topic; when it's unset (e.g. local dev), rerun rehydration finds no
+        // globals and skips. Logged loudly so a misconfigured prod worker is
+        // obvious. Tests inject their own fetcher (see constructor).
+        const globalsFetcher = this.injectedGlobalsFetcher ?? this.buildGlobalsFetcherFromConfig()
+
         this.paginator = new RerunPaginatorService(
             this.clickhouseClient,
             this.hogFunctionManager,
@@ -98,7 +116,9 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
             this.invocationResultsService.invocationResultsRowsService,
             this.jobQueues,
             this.invocationResultsService.monitoringService,
-            this.config.HOG_INVOCATION_RERUN_MAX_COUNT
+            this.config.HOG_INVOCATION_RERUN_MAX_COUNT,
+            globalsFetcher,
+            this.config.HOG_INVOCATION_RESULTS_TOPIC
         )
 
         this.worker = new CyclotronV2Worker({
@@ -115,6 +135,19 @@ export class CdpRerunWorkerConsumer extends CdpConsumerBase<PluginsServerConfig>
         await this.worker.connect((jobs) => this.handleBatch(jobs))
 
         logger.info('🎬', 'CdpRerunWorkerConsumer started', { queue: RERUN_QUEUE_NAME })
+    }
+
+    private buildGlobalsFetcherFromConfig(): WarpstreamHttpFetchService | null {
+        const httpUrl = this.config.HOG_INVOCATION_RESULTS_WARPSTREAM_HTTP_URL
+        if (!httpUrl) {
+            logger.warn('⚠️', 'HOG_INVOCATION_RESULTS_WARPSTREAM_HTTP_URL unset — reruns cannot fetch globals')
+            return null
+        }
+        return new WarpstreamHttpFetchService({
+            url: httpUrl,
+            username: this.config.HOG_INVOCATION_RESULTS_WARPSTREAM_HTTP_USERNAME,
+            password: this.config.HOG_INVOCATION_RESULTS_WARPSTREAM_HTTP_PASSWORD,
+        })
     }
 
     override async stop(): Promise<void> {

@@ -1859,9 +1859,13 @@
       event_uuid,
       distinct_id,
       person_id,
-      invocation_globals,
       version,
       is_deleted,
+      -- `invocation_globals` is intentionally NOT selected: the column stays on the
+      -- table but the MV no longer writes it, so new rows leave it empty. It's
+      -- parsed off the message but not persisted — `_partition`/`_offset` are the
+      -- by-reference pointer back to this message in the results topic, read on
+      -- rerun.
       _timestamp,
       _offset,
       _partition

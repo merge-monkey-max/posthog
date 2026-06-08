@@ -25,6 +25,7 @@ import { CdpEventsConsumer } from '../consumers/cdp-events.consumer'
 import { CdpRerunWorkerConsumer } from '../consumers/cdp-rerun-worker.consumer'
 import { CyclotronJobQueueKafka } from '../services/job-queue/job-queue-kafka'
 import { CyclotronJobQueuePostgresV2 } from '../services/job-queue/job-queue-postgres-v2'
+import { WarpstreamHttpFetchService } from '../services/warpstream-http-fetch.service'
 import { compileHog } from '../templates/compiler'
 import { HogFunctionInvocationGlobals, HogFunctionType } from '../types'
 import { RerunJobManager } from './rerun-job.manager'
@@ -41,7 +42,6 @@ interface PersistedRow {
     attempts: number
     error_kind: string
     function_kind: string
-    invocation_globals: string
 }
 
 /**
@@ -52,7 +52,14 @@ interface PersistedRow {
  * know the MV is live.
  */
 const waitForHogInvocationResultsMvReady = async (clickhouse: Clickhouse): Promise<void> => {
-    const producer = await ActualKafkaProducerWrapper.create(undefined)
+    // Produce against the cyclotron Warpstream cluster — that's where the
+    // hog_invocation_results MV consumes from (see the `warpstream_cyclotron`
+    // named collection in docker/clickhouse/config.d/default.xml). Going through
+    // the default producer would write to Redpanda and never land.
+    const producer = await ActualKafkaProducerWrapper.createWithConfig(undefined, {
+        'metadata.broker.list':
+            process.env.KAFKA_WARPSTREAM_CYCLOTRON_PRODUCER_METADATA_BROKER_LIST ?? 'warpstream:19092',
+    })
     const probeTeamId = -999_999
     try {
         await waitForExpect(async () => {
@@ -121,6 +128,7 @@ describe('CDP hog invocation rerun e2e', () => {
 
     let hub: Hub
     let kafkaProducer: KafkaProducerWrapper
+    let warpstreamProducer: KafkaProducerWrapper
     let team: Team
     let fnFetch: HogFunctionType
     let globals: HogFunctionInvocationGlobals
@@ -160,6 +168,13 @@ describe('CDP hog invocation rerun e2e', () => {
 
         hub = await createHub()
         kafkaProducer = await ActualKafkaProducerWrapper.create(hub.KAFKA_CLIENT_RACK)
+        // The cyclotron Warpstream cluster (the `warpstream_cyclotron` CH named
+        // collection + the WARPSTREAM_CYCLOTRON producer slot) is a different
+        // broker than Redpanda in dev/test — point a producer at it so lifecycle
+        // rows actually flow through the same path the prod stack uses.
+        warpstreamProducer = await ActualKafkaProducerWrapper.createWithConfig(hub.KAFKA_CLIENT_RACK, {
+            'metadata.broker.list': hub.KAFKA_WARPSTREAM_CYCLOTRON_PRODUCER_METADATA_BROKER_LIST,
+        })
         mockProducerObserver = new KafkaProducerObserver(kafkaProducer)
 
         team = await getFirstTeam(hub.postgres)
@@ -223,7 +238,10 @@ describe('CDP hog invocation rerun e2e', () => {
         kafkaQueue = new CyclotronJobQueueKafka(hub.KAFKA_CLIENT_RACK, hub, hub.CONSUMER_BATCH_SIZE)
         postgresV2Queue = new CyclotronJobQueuePostgresV2(hub.CONSUMER_BATCH_SIZE, hub)
 
-        cdpDeps = { ...createCdpConsumerDeps(hub, kafkaProducer), personRepository: mockPersonRepo }
+        cdpDeps = {
+            ...createCdpConsumerDeps(hub, kafkaProducer, warpstreamProducer),
+            personRepository: mockPersonRepo,
+        }
 
         eventsConsumer = new CdpEventsConsumer(hub, cdpDeps, {
             hogQueue: kafkaQueue,
@@ -264,6 +282,7 @@ describe('CDP hog invocation rerun e2e', () => {
             rerunManager?.disconnect().catch(() => undefined),
         ])
         await kafkaProducer?.disconnect()
+        await warpstreamProducer?.disconnect()
         await closeHub(hub)
         await nodeAssertPool.end()
         mockProducerObserver?.resetKafkaProducer()
@@ -293,19 +312,17 @@ describe('CDP hog invocation rerun e2e', () => {
         }, 30_000)
 
         const originalRows = await clickhouse.query<PersistedRow>(
-            `SELECT invocation_id, status, is_retry, attempts, error_kind, function_kind, invocation_globals
+            `SELECT invocation_id, status, is_retry, attempts, error_kind, function_kind
              FROM hog_invocation_results
              WHERE team_id = ${team.id} AND function_id = '${fnFetch.id}' AND status = 'succeeded'`
         )
         const originalInvocationId = originalRows[0].invocation_id
         expect(originalRows[0].is_retry).toBe(0)
         expect(originalRows[0].function_kind).toBe('hog_function')
-        // invocation_globals is stored gzip+base64'd, not raw JSON — base64
-        // never starts with `{`. The rerun below proves the round-trip: it can
-        // only rehydrate and re-run if `decodeInvocationGlobals` decompresses
-        // this value correctly.
-        expect(originalRows[0].invocation_globals.length).toBeGreaterThan(0)
-        expect(originalRows[0].invocation_globals.startsWith('{')).toBe(false)
+        // The globals are no longer stored in ClickHouse — they live in the
+        // results topic and are fetched by reference. The rerun below is the
+        // round-trip proof: it can only rehydrate and re-run if the (partition,
+        // offset) on this row resolves back to the message and decodes.
         // The prior cyclotron_jobs row is in a terminal 'completed' state by
         // this point. The rerun path's `overwriteExisting: true` upsert
         // (cyclotron-v2 ON CONFLICT) handles the PK collision without us
@@ -338,10 +355,27 @@ describe('CDP hog invocation rerun e2e', () => {
         })
 
         // ── 3. Rerun worker drains the wrapper job ────────────────────────────────
+        // The globals aren't in ClickHouse — the worker fetches them by reference
+        // from the results topic via Warpstream's HTTP endpoint. Inject a real
+        // `WarpstreamHttpFetchService` wired to the un-mocked `internalFetch`
+        // (the test's request.mock.ts jest-mocks the module by default — that
+        // mock returns empty responses, defeating any "real fetch" through the
+        // default-built fetcher). This proves the in-prod HTTP path end-to-end.
+        const realInternalFetch = jest.requireActual('../../utils/request').internalFetch
+        const globalsFetcher = new WarpstreamHttpFetchService(
+            {
+                url: hub.HOG_INVOCATION_RESULTS_WARPSTREAM_HTTP_URL,
+                username: hub.HOG_INVOCATION_RESULTS_WARPSTREAM_HTTP_USERNAME,
+                password: hub.HOG_INVOCATION_RESULTS_WARPSTREAM_HTTP_PASSWORD,
+            },
+            realInternalFetch
+        )
+
         rerunWorker = new CdpRerunWorkerConsumer(
             { ...hub, CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_MODE: 'postgres' },
             cdpDeps,
-            { hog_function: kafkaQueue, hog_flow: postgresV2Queue }
+            { hog_function: kafkaQueue, hog_flow: postgresV2Queue },
+            globalsFetcher
         )
         await rerunWorker.start()
 
