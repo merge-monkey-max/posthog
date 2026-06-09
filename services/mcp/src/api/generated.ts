@@ -7877,6 +7877,23 @@ export namespace Schemas {
       download_url: string | null;
     }
 
+    export interface AssignCredential {
+      /** Id of one of your own unassigned personal API keys to assign to this gateway. */
+      credential_id: string;
+    }
+
+    export interface AssignableCredential {
+      /** Personal API key id. */
+      readonly id: string;
+      /** The key's human-readable label. */
+      readonly label: string;
+      /**
+         * When the key was last used, if ever.
+         * @nullable
+         */
+      readonly last_used_at: string | null;
+    }
+
     export interface AsyncDeletionStatus {
       /** The UUID of the person whose events are queued for deletion. */
       person_uuid: string;
