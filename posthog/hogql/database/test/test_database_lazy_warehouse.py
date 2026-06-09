@@ -127,3 +127,18 @@ class TestLazyWarehouseBuild(BaseTest):
         after_one = self._built_warehouse_count(db)
         # table_0 (its bare + dotted node share one object, so 1-2 nodes), far fewer than all tables.
         assert 0 < after_one < N_TABLES, after_one
+
+    def _view_node(self, db: Database) -> TableNode:
+        node = db.tables.children["my_view"]
+        assert node._table_factory is not None  # registered as a deferred stub, not an eager build
+        return node
+
+    def test_lazy_defers_view_until_referenced(self) -> None:
+        db = self._build(lazy=True)
+        assert self._view_node(db).table is None  # view not built at build time
+
+        self._sql(db, "SELECT id FROM table_0")
+        assert self._view_node(db).table is None  # nor when an unrelated table is queried
+
+        self._sql(db, "SELECT id FROM my_view")
+        assert self._view_node(db).table is not None  # built only once a query references it

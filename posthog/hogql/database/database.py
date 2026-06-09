@@ -1342,10 +1342,12 @@ class Database(BaseModel):
         with timings.measure("data_warehouse_saved_query", emit_span=True):
             for saved_query in sources.saved_queries:
                 with timings.measure(f"saved_query_{saved_query.name}"):
+                    # Register the view as a deferred stub; its hogql_definition is built only when a
+                    # query references it (drained eagerly unless lazy build is enabled).
                     views.add_child(
                         TableNode.create_nested_for_chain(
                             saved_query.name.split("."),
-                            table=saved_query.hogql_definition(modifiers),
+                            factory=_make_view_factory(saved_query, modifiers),
                         ),
                         table_conflict_mode="ignore",
                     )
@@ -1971,6 +1973,21 @@ def _make_warehouse_table_factory(
             if sync_warnings:
                 database._data_warehouse_sync_warnings[str(warehouse_table.id)] = sync_warnings
             cache.append(s3_table)
+        return cache[0]
+
+    return factory
+
+
+def _make_view_factory(
+    saved_query: "DataWarehouseSavedQuery", modifiers: HogQLQueryModifiers
+) -> Callable[[], FieldOrTable]:
+    """A deferred builder for a saved-query view: builds its hogql_definition on first access and caches
+    it, so a view is materialized only when a query references it."""
+    cache: list[FieldOrTable] = []
+
+    def factory() -> FieldOrTable:
+        if not cache:
+            cache.append(saved_query.hogql_definition(modifiers))
         return cache[0]
 
     return factory
