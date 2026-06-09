@@ -149,29 +149,27 @@ def _add_foreign_key_lazy_join(
     if hogql_table.fields.get(field_name):
         return
 
-    resolved_target = _resolve_target_table(
-        target_table=target_table,
-        source_table_name=hogql_table.name if isinstance(hogql_table.name, str) else None,
-        database=database,
-    )
-    if resolved_target is None:
+    source_table_name = hogql_table.name if isinstance(hogql_table.name, str) else None
+    if source_table_name is None:
         return
 
-    join_table, target_hogql_table = resolved_target
-    if not _is_same_external_scope(hogql_table, target_hogql_table, warehouse_table):
+    target_table_name = _resolve_target_name(
+        target_table=target_table,
+        source_table_name=source_table_name,
+        database=database,
+    )
+    if target_table_name is None:
+        return
+
+    if not _is_same_external_scope(source_table_name, target_table_name, warehouse_table, database):
         return
 
     hogql_table.fields[field_name] = LazyJoin(
         from_field=from_field,
         to_field=to_field,
-        join_table=join_table,
+        join_table=target_table_name,
         join_function=_foreign_key_join_function(from_field, to_field),
     )
-
-    target_table_name = target_hogql_table.name if isinstance(target_hogql_table.name, str) else None
-    source_table_name = hogql_table.name if isinstance(hogql_table.name, str) else None
-    if target_table_name is None or source_table_name is None:
-        return
 
     reverse_field_name = _reverse_foreign_key_field_name(source_table_name, target_table_name)
     # Attach the reverse FK to the target's node rather than mutating the target table directly: if the
@@ -190,42 +188,40 @@ def _add_foreign_key_lazy_join(
     )
 
 
-def _resolve_target_table(
+def _resolve_target_name(
     *,
     target_table: str,
-    source_table_name: str | None,
+    source_table_name: str,
     database: DatabaseTableLookup,
-) -> tuple[Table | str, Table] | None:
-    join_table: Table | str = target_table
-    if (
-        source_table_name is not None
-        and isinstance(join_table, str)
-        and "." in source_table_name
-        and "." not in join_table
-    ):
-        join_table = ".".join([*source_table_name.split(".")[:-1], join_table])
+) -> str | None:
+    """Resolve a FK target to its (possibly namespace-qualified) table name without building it.
 
-    if isinstance(join_table, str):
-        if not database.has_table(join_table):
-            return None
+    Uses has_table (which treats an unbuilt stub as present), so the join can be wired without forcing
+    the target's build — the resolver materializes it lazily only if a query traverses the join.
+    """
+    name = target_table
+    if "." in source_table_name and "." not in name:
+        name = ".".join([*source_table_name.split(".")[:-1], name])
 
-        return join_table, database.get_table(join_table)
+    if not database.has_table(name):
+        return None
 
-    return join_table, join_table
+    return name
 
 
 def _is_same_external_scope(
-    source_hogql_table: Table,
-    target_hogql_table: Table,
+    source_table_name: str,
+    target_table_name: str,
     warehouse_table: DataWarehouseTable,
+    database: DatabaseTableLookup,
 ) -> bool:
-    source_table_name = source_hogql_table.name if isinstance(source_hogql_table.name, str) else None
-    target_table_name = target_hogql_table.name if isinstance(target_hogql_table.name, str) else None
-    if source_table_name is None or target_table_name is None:
-        return False
-
     source = warehouse_table.external_data_source
     if source is not None and source.access_method == ExternalDataSource.AccessMethod.DIRECT:
+        # Direct-query mode (the eager path): the scope check needs the built target's type/source id,
+        # so resolve it here. This branch is not reached on the lazy path (direct queries stay eager).
+        if not database.has_table(target_table_name):
+            return False
+        target_hogql_table = database.get_table(target_table_name)
         return isinstance(
             target_hogql_table, DirectPostgresTable
         ) and target_hogql_table.external_data_source_id == str(source.id)
@@ -297,17 +293,21 @@ def _find_inferred_foreign_key(
     database: DatabaseTableLookup,
 ) -> WarehouseForeignKey | None:
     source_table_name = hogql_table.name if isinstance(hogql_table.name, str) else None
+    if source_table_name is None:
+        return None
 
     for candidate in _candidate_target_tables(base_name=base_name, namespace=namespace):
         if not database.has_table(candidate):
             continue
 
+        # NOTE: inference still builds the candidate target to inspect its columns (below); that's the
+        # one remaining FK-path lazy-breaker, kept for exact equivalence with the eager field set.
         target_hogql_table = database.get_table(candidate)
         target_table_name = target_hogql_table.name if isinstance(target_hogql_table.name, str) else None
-        if source_table_name is not None and target_table_name == source_table_name:
+        if target_table_name is None or target_table_name == source_table_name:
             continue
 
-        if not _is_same_external_scope(hogql_table, target_hogql_table, warehouse_table):
+        if not _is_same_external_scope(source_table_name, target_table_name, warehouse_table, database):
             continue
 
         target_column = _find_inferred_target_column(column=column, target_hogql_table=target_hogql_table)
