@@ -1,11 +1,18 @@
 import { actions, afterMount, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
 
-import api from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { teamLogic } from 'scenes/teamLogic'
 
 import type { evaluationReportLogicType } from './evaluationReportLogicType'
+import {
+    createEvaluationReport,
+    generateEvaluationReport,
+    loadEvaluationReportRuns,
+    loadEvaluationReportsForEvaluation,
+    updateEvaluationReport,
+} from './evaluationReportsApi'
+import type { EvaluationReportCreatePayload } from './evaluationReportsApi'
 import type {
     EvaluationReport,
     EvaluationReportDeliveryTarget,
@@ -61,7 +68,7 @@ function draftFromReport(report: EvaluationReport): ReportConfigDraft {
     // that buildDeliveryTargets later trims) doesn't fire a false positive when
     // the stored value is surrounded by whitespace.
     return {
-        enabled: true,
+        enabled: report.enabled,
         frequency: report.frequency,
         rrule: report.rrule ?? '',
         startsAt: report.starts_at ?? null,
@@ -95,8 +102,8 @@ function buildReportUpdatePayload(
     draft: ReportConfigDraft,
     activeReport: EvaluationReport,
     targets: EvaluationReportDeliveryTarget[]
-): Record<string, unknown> {
-    const data: Record<string, unknown> = {
+): Partial<EvaluationReport> {
+    const data: Partial<EvaluationReport> = {
         frequency: draft.frequency,
         delivery_targets: targets,
         report_prompt_guidance: draft.reportPromptGuidance,
@@ -123,8 +130,8 @@ function buildReportCreatePayload(
     draft: ReportConfigDraft,
     evaluationId: string,
     targets: EvaluationReportDeliveryTarget[]
-): Record<string, unknown> {
-    const body: Record<string, unknown> = {
+): EvaluationReportCreatePayload {
+    const body: EvaluationReportCreatePayload = {
         evaluation: evaluationId,
         frequency: draft.frequency,
         delivery_targets: targets,
@@ -163,25 +170,38 @@ export async function persistReportDraft(
             lemonToast.warning('Scheduled report not saved — add at least one delivery target.')
             return false
         }
-        // nosemgrep: prefer-codegen-api
-        await api.update(
-            `api/environments/${teamId}/llm_analytics/evaluation_reports/${activeReport.id}/`,
-            buildReportUpdatePayload(draft, activeReport, targets)
+        await updateEvaluationReport(teamId, activeReport.id, buildReportUpdatePayload(draft, activeReport, targets))
+        return true
+    }
+
+    const hasSavableContent = targets.length > 0 || draft.reportPromptGuidance.trim().length > 0
+    if (draft.enabled && !hasSavableContent) {
+        return false
+    }
+
+    // Creating an evaluation auto-creates a default report config server-side.
+    // Reuse it here so the new-evaluation save flow doesn't create a duplicate config.
+    const existingReport =
+        (await loadEvaluationReportsForEvaluation(teamId, evaluationId)).find((report) => !report.deleted) ?? null
+
+    if (!draft.enabled) {
+        if (existingReport) {
+            await updateEvaluationReport(teamId, existingReport.id, { enabled: false })
+            return true
+        }
+        return false
+    }
+    if (existingReport) {
+        await updateEvaluationReport(
+            teamId,
+            existingReport.id,
+            buildReportUpdatePayload(draft, existingReport, targets)
         )
         return true
     }
+
     // No active report yet — create only if the draft has savable content.
-    if (!draft.enabled) {
-        return false
-    }
-    if (targets.length === 0 && draft.reportPromptGuidance.trim().length === 0) {
-        return false
-    }
-    // nosemgrep: prefer-codegen-api
-    await api.create(
-        `api/environments/${teamId}/llm_analytics/evaluation_reports/`,
-        buildReportCreatePayload(draft, evaluationId, targets)
-    )
+    await createEvaluationReport(teamId, buildReportCreatePayload(draft, evaluationId, targets))
     return true
 }
 
@@ -274,11 +294,7 @@ export const evaluationReportLogic = kea<evaluationReportLogicType>([
                     if (props.evaluationId === 'new') {
                         return []
                     }
-                    // nosemgrep: prefer-codegen-api
-                    const response = await api.get(
-                        `api/environments/${values.currentTeamId}/llm_analytics/evaluation_reports/?evaluation=${props.evaluationId}`
-                    )
-                    return response.results || []
+                    return await loadEvaluationReportsForEvaluation(values.currentTeamId, props.evaluationId)
                 },
                 createReport: async (params: {
                     evaluationId: string
@@ -291,7 +307,7 @@ export const evaluationReportLogic = kea<evaluationReportLogicType>([
                     trigger_threshold?: number | null
                     cooldown_minutes?: number | null
                 }) => {
-                    const body: Record<string, unknown> = {
+                    const body: EvaluationReportCreatePayload = {
                         evaluation: params.evaluationId,
                         frequency: params.frequency,
                         delivery_targets: params.delivery_targets,
@@ -309,28 +325,30 @@ export const evaluationReportLogic = kea<evaluationReportLogicType>([
                     if (params.frequency === 'every_n' && params.cooldown_minutes != null) {
                         body.cooldown_minutes = params.cooldown_minutes
                     }
-                    // nosemgrep: prefer-codegen-api
-                    const report = await api.create(
-                        `api/environments/${values.currentTeamId}/llm_analytics/evaluation_reports/`,
-                        body
-                    )
+                    const report = await createEvaluationReport(values.currentTeamId, body)
                     return [...values.reports, report]
                 },
                 updateReport: async ({ reportId, data }: { reportId: string; data: Partial<EvaluationReport> }) => {
-                    // nosemgrep: prefer-codegen-api
-                    const updated = await api.update(
-                        `api/environments/${values.currentTeamId}/llm_analytics/evaluation_reports/${reportId}/`,
-                        data
-                    )
+                    const updated = await updateEvaluationReport(values.currentTeamId, reportId, data)
                     return values.reports.map((r) => (r.id === reportId ? updated : r))
                 },
                 deleteReport: async (reportId: string) => {
-                    // nosemgrep: prefer-codegen-api
-                    await api.update(
-                        `api/environments/${values.currentTeamId}/llm_analytics/evaluation_reports/${reportId}/`,
-                        { deleted: true }
-                    )
+                    await updateEvaluationReport(values.currentTeamId, reportId, { deleted: true })
                     return values.reports.filter((r) => r.id !== reportId)
+                },
+                // Pause/resume the report without deleting its config. Pausing flips every
+                // non-deleted config for the evaluation because historical duplicates can
+                // otherwise keep delivering. Resuming only flips the canonical visible config.
+                setReportsEnabled: async (enabled: boolean) => {
+                    const targets =
+                        enabled && values.activeReport
+                            ? [values.activeReport]
+                            : values.reports.filter((r) => !r.deleted)
+                    const updated = await Promise.all(
+                        targets.map((r) => updateEvaluationReport(values.currentTeamId, r.id, { enabled }))
+                    )
+                    const updatedById = new Map(updated.map((r) => [r.id, r]))
+                    return values.reports.map((r) => updatedById.get(r.id) ?? r)
                 },
             },
         ],
@@ -338,13 +356,7 @@ export const evaluationReportLogic = kea<evaluationReportLogicType>([
             [] as EvaluationReportRun[],
             {
                 loadReportRuns: async (reportId: string) => {
-                    // nosemgrep: prefer-codegen-api
-                    const response = await api.get(
-                        `api/environments/${values.currentTeamId}/llm_analytics/evaluation_reports/${reportId}/runs/`
-                    )
-                    // The runs endpoint is paginated (DRF envelope); unwrap results so the
-                    // reducer gets an array rather than the {count, next, previous, results} object.
-                    return response?.results || []
+                    return await loadEvaluationReportRuns(values.currentTeamId, reportId)
                 },
             },
         ],
@@ -352,10 +364,7 @@ export const evaluationReportLogic = kea<evaluationReportLogicType>([
             null as null,
             {
                 generateReport: async (reportId: string) => {
-                    // nosemgrep: prefer-codegen-api
-                    await api.create(
-                        `api/environments/${values.currentTeamId}/llm_analytics/evaluation_reports/${reportId}/generate/`
-                    )
+                    await generateEvaluationReport(values.currentTeamId, reportId)
                     return null
                 },
             },
@@ -367,7 +376,9 @@ export const evaluationReportLogic = kea<evaluationReportLogicType>([
         activeReport: [
             (s) => [s.reports],
             (reports): EvaluationReport | null => {
-                return reports.find((r: EvaluationReport) => r.enabled && !r.deleted) || null
+                // A paused (enabled=false) report is still the live config — it stays
+                // visible and re-enableable. Only a soft-deleted report drops out.
+                return reports.find((r: EvaluationReport) => !r.deleted) || null
             },
         ],
         isConfigDirty: [
@@ -401,7 +412,7 @@ export const evaluationReportLogic = kea<evaluationReportLogicType>([
         loadReportsSuccess: ({ reports }) => {
             // Auto-load the run history for the active report so the Reports tab knows
             // whether to render itself and can show data immediately.
-            const active = reports.find((r: EvaluationReport) => r.enabled && !r.deleted)
+            const active = reports.find((r: EvaluationReport) => !r.deleted)
             if (active) {
                 actions.loadReportRuns(active.id)
                 // Seed the draft so the config form reflects the saved report instead of defaults.
@@ -419,6 +430,11 @@ export const evaluationReportLogic = kea<evaluationReportLogicType>([
         },
         updateReportSuccess: () => {
             actions.loadReports()
+        },
+        setReportsEnabledFailure: () => {
+            // The reports reducer is left untouched on failure, so the toggle reverts —
+            // surface a toast so the revert doesn't look like a no-op to the user.
+            lemonToast.error('Failed to update report status. Please try again.')
         },
         saveDraft: () => {
             const { configDraft, activeReport } = values
