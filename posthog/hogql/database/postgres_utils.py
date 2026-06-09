@@ -5,7 +5,7 @@ from typing import Any, Protocol, cast
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.direct_postgres_table import DirectPostgresTable
-from posthog.hogql.database.models import LazyJoin, LazyJoinToAdd, Table
+from posthog.hogql.database.models import LazyJoin, LazyJoinToAdd, Table, TableNode
 from posthog.hogql.database.utils import get_join_field_chain
 from posthog.hogql.errors import ResolutionError
 
@@ -20,6 +20,8 @@ class DatabaseTableLookup(Protocol):
     def has_table(self, table_name: str | list[str]) -> bool: ...
 
     def get_table(self, table_name: str | list[str]) -> Table: ...
+
+    def get_table_node(self, table_name: str | list[str]) -> TableNode: ...
 
 
 @dataclasses.dataclass(frozen=True)
@@ -172,14 +174,19 @@ def _add_foreign_key_lazy_join(
         return
 
     reverse_field_name = _reverse_foreign_key_field_name(source_table_name, target_table_name)
-    if target_hogql_table.fields.get(reverse_field_name) is not None:
-        return
-
-    target_hogql_table.fields[reverse_field_name] = LazyJoin(
-        from_field=to_field,
-        to_field=from_field,
-        join_table=hogql_table,
-        join_function=_foreign_key_join_function(to_field, from_field),
+    # Attach the reverse FK to the target's node rather than mutating the target table directly: if the
+    # target is an unbuilt stub the field is applied when it builds, and if it's already built it's set
+    # now. override=False preserves "don't clobber an existing field". The source is referenced by name
+    # so resolving the join never forces the source's build.
+    database.get_table_node(target_table_name).add_pending_field(
+        reverse_field_name,
+        LazyJoin(
+            from_field=to_field,
+            to_field=from_field,
+            join_table=source_table_name,
+            join_function=_foreign_key_join_function(to_field, from_field),
+        ),
+        override=False,
     )
 
 
