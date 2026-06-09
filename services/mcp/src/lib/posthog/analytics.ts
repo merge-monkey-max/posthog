@@ -1,5 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 
+import { instrument } from '@posthog/mcp-analytics'
+
 import { env } from '@/lib/env'
 
 import { getPostHogClient } from './client'
@@ -134,18 +136,6 @@ export type McpAnalyticsInitResult =
           errorMessage: string
       }
 
-async function buildEventTags(identity: IdentityProvider): Promise<Record<string, string>> {
-    const sessionUuid = await identity.getSessionUuid()
-    if (!sessionUuid) {
-        return {}
-    }
-
-    return {
-        $session_id: sessionUuid,
-        $ai_session_id: sessionUuid,
-    }
-}
-
 export async function buildEventProperties(identity: IdentityProvider): Promise<Record<string, unknown>> {
     const [
         clientUserAgent,
@@ -162,6 +152,7 @@ export async function buildEventProperties(identity: IdentityProvider): Promise<
         mcpMode,
         mcpSessionId,
         mcpConversationId,
+        sessionUuid,
     ] = await Promise.all([
         identity.getClientUserAgent(),
         identity.getMcpClientName(),
@@ -177,6 +168,7 @@ export async function buildEventProperties(identity: IdentityProvider): Promise<
         identity.getMcpMode(),
         identity.getMcpSessionId(),
         identity.getMcpConversationId(),
+        identity.getSessionUuid(),
     ])
 
     const groups = {
@@ -204,12 +196,11 @@ export async function buildEventProperties(identity: IdentityProvider): Promise<
         $mcp_mode: mcpMode,
         $mcp_session_id: mcpSessionId,
         $mcp_conversation_id: mcpConversationId,
+        // $session_id / $ai_session_id drive Session Replay + AI observability grouping;
+        // only emitted when a wrapping app supplied the session hint.
+        ...(sessionUuid ? { $session_id: sessionUuid, $ai_session_id: sessionUuid } : {}),
         ...(Object.keys(groups).length > 0 ? { $groups: groups } : {}),
     }
-}
-
-export function redactSensitiveInformation(text: string): string {
-    return text.replace(/Bearer\s?[\w\-.]+/g, '<redacted>')
 }
 
 export async function initMcpAnalytics(
@@ -228,18 +219,13 @@ export async function initMcpAnalytics(
     }
 
     try {
-        const { track } = await import('@posthog/mcp-analytics') // Import only if needed
         const distinctId = await identity.getDistinctId()
 
-        track(server, {
-            posthogClient: getPostHogClient(),
+        instrument(server, getPostHogClient(), {
             context: options.contextEnabled,
-            enableAITracing: true,
             enableConversationId: false,
-            enableTracing: true,
-            identify: { userId: distinctId },
+            identify: { distinctId },
             reportMissing: options.reportMissingEnabled,
-            eventTags: () => buildEventTags(identity),
             eventProperties: async (request) => {
                 const base = await buildEventProperties(identity)
                 const innerToolCall = options.resolveExecInnerToolCall?.(request)
@@ -261,7 +247,6 @@ export async function initMcpAnalytics(
                         : {}),
                 }
             },
-            redactSensitiveInformation: (text) => Promise.resolve(redactSensitiveInformation(text)),
         })
 
         return { action: 'initialized' }
