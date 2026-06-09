@@ -19,6 +19,32 @@ export const TOOLBAR_ID = '__POSTHOG_TOOLBAR__'
 // load-bearing at runtime — verify before storing strings that flow into auth headers.
 export const asNonEmptyString = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 ? v : null)
 
+/**
+ * Parse a fetch Response body as JSON, guarding against non-JSON payloads. A
+ * misconfigured proxy/login/error page on the user's host can return an HTML
+ * document (e.g. `<!DOCTYPE …>`) where the toolbar expects JSON — calling
+ * `res.json()` on it throws an opaque `SyntaxError: Unexpected token '<'`.
+ * On a parse failure we re-read the body as text (via a clone, since a Response
+ * body can only be read once) and throw a descriptive error including the status
+ * and a snippet, so callers can fail gracefully and we report something actionable.
+ */
+export async function parseJsonResponse(res: Response): Promise<any> {
+    // Clone before reading so the body is still available for the snippet if JSON
+    // parsing fails. Guarded for hand-rolled Response doubles that lack clone().
+    const forSnippet = typeof res.clone === 'function' ? res.clone() : null
+    try {
+        return await res.json()
+    } catch {
+        let snippet = ''
+        try {
+            snippet = ((await forSnippet?.text()) ?? '').slice(0, 200)
+        } catch {
+            // Body unavailable (already consumed or no clone) — fall through with no snippet.
+        }
+        throw new Error(`Expected JSON but received a non-JSON response (status ${res.status}): ${snippet}`)
+    }
+}
+
 const elementToQueryCache = new WeakMap<HTMLElement, string | undefined>()
 export const TOOLBAR_CONTAINER_CLASS = 'toolbar-global-fade-container'
 export const LOCALSTORAGE_KEY = '_postHogToolbarParams'

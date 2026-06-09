@@ -1,6 +1,35 @@
-import { asNonEmptyString, joinWithUiHost, slashDotDataAttrUnescape } from './utils'
+import { asNonEmptyString, joinWithUiHost, parseJsonResponse, slashDotDataAttrUnescape } from './utils'
 
 describe('utils', () => {
+    describe('parseJsonResponse', () => {
+        const successCases: Array<{ body: string; status: number; expected: unknown }> = [
+            { body: JSON.stringify({ access_token: 'abc' }), status: 200, expected: { access_token: 'abc' } },
+            // JSON error bodies on a non-2xx status are still parsed (e.g. OAuth `{ "error": … }`).
+            { body: JSON.stringify({ error: 'invalid_grant' }), status: 400, expected: { error: 'invalid_grant' } },
+        ]
+        it.each(successCases)('resolves a JSON body (status $status)', async ({ body, status, expected }) => {
+            const res = new Response(body, { status })
+            await expect(parseJsonResponse(res)).resolves.toEqual(expected)
+        })
+
+        const errorCases: Array<{ body: string; status: number; pattern: RegExp }> = [
+            {
+                body: '<!DOCTYPE html><html><body>Login</body></html>',
+                status: 200,
+                pattern: /non-JSON response \(status 200\)/,
+            },
+            // The thrown error includes the status and a body snippet, not a raw SyntaxError.
+            { body: '<!DOCTYPE html>', status: 502, pattern: /status 502.*<!DOCTYPE html>/ },
+        ]
+        it.each(errorCases)(
+            'throws a descriptive error for a non-JSON body (status $status)',
+            async ({ body, status, pattern }) => {
+                const res = new Response(body, { status })
+                await expect(parseJsonResponse(res)).rejects.toThrow(pattern)
+            }
+        )
+    })
+
     describe('asNonEmptyString', () => {
         const testCases: Array<{ input: unknown; expected: string | null }> = [
             { input: 'hello', expected: 'hello' },
