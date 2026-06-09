@@ -66,6 +66,16 @@ export interface PlaywrightWorkspaceSetupData {
     use_current_time?: boolean
     skip_onboarding?: boolean
     no_demo_data?: boolean
+    /**
+     * Extra available product feature keys to grant the org (e.g. 'organizations_projects' to
+     * allow creating more than one project). Merged with the always-on access_control feature.
+     */
+    available_features?: string[]
+    /**
+     * Organization membership level for the test user. Defaults to 'member'; use 'admin' for flows
+     * that require admin rights (e.g. creating a project).
+     */
+    membership_level?: 'member' | 'admin' | 'owner'
     insight_variables?: PlaywrightSetupVariable[]
     insights?: PlaywrightSetupInsight[]
     dashboards?: PlaywrightSetupDashboard[]
