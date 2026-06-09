@@ -73,23 +73,17 @@ class TestTableNodeStub:
         assert isinstance(built, Table)
         assert built.fields["reverse_fk"] is reverse  # contributed by another table, applied on build
 
-    def test_pending_field_no_override_keeps_existing(self):
+    @pytest.mark.parametrize("override,expect_replacement", [(False, False), (True, True)])
+    def test_pending_field_override_semantics_on_build(self, override, expect_replacement):
         existing = StringDatabaseField(name="id")
+        replacement = StringDatabaseField(name="replacement")
         node = TableNode(name="t")
         node._table_factory = self._factory([], fields={"id": existing})
-        node.add_pending_field("id", StringDatabaseField(name="other"), override=False)
+        node.add_pending_field("id", replacement, override=override)
 
         built = node.get()
-        assert built.fields["id"] is existing  # not overridden
-
-    def test_pending_field_override_replaces_existing(self):
-        node = TableNode(name="t")
-        node._table_factory = self._factory([], fields={"id": StringDatabaseField(name="id")})
-        replacement = StringDatabaseField(name="replacement")
-        node.add_pending_field("id", replacement, override=True)
-
-        built = node.get()
-        assert built.fields["id"] is replacement
+        assert isinstance(built, Table)
+        assert built.fields["id"] is (replacement if expect_replacement else existing)
 
     def test_pending_field_on_already_built_node_applies_directly(self):
         # A node whose table is already materialized (e.g. always-built posthog tables, or a stub that
@@ -104,17 +98,15 @@ class TestTableNodeStub:
         assert built.fields["reverse_fk"] is reverse
         assert node._pending_fields == []  # not deferred
 
-    def test_pending_field_on_built_node_respects_override(self):
+    @pytest.mark.parametrize("override,expect_replacement", [(False, False), (True, True)])
+    def test_pending_field_override_semantics_on_built_node(self, override, expect_replacement):
         existing = StringDatabaseField(name="id")
+        replacement = StringDatabaseField(name="replacement")
         built = _FakeTable(fields={"id": existing})
         node = TableNode(name="t", table=built)
 
-        node.add_pending_field("id", StringDatabaseField(name="other"), override=False)
-        assert built.fields["id"] is existing  # not overridden
-
-        replacement = StringDatabaseField(name="replacement")
-        node.add_pending_field("id", replacement, override=True)
-        assert built.fields["id"] is replacement  # overridden
+        node.add_pending_field("id", replacement, override=override)
+        assert built.fields["id"] is (replacement if expect_replacement else existing)
 
     def test_get_without_table_or_factory_raises(self):
         with pytest.raises(ResolutionError):
