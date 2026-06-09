@@ -341,14 +341,22 @@ class TableNode(BaseModel):
         table_conflict_mode: Literal["override", "ignore"] = "ignore",
         children_conflict_mode: Literal["override", "merge", "ignore"] = "merge",
     ):
-        if other.table is not None:
-            if self.table is None:  # Easy case, just set it
+        # A node's table may be a built table or a deferred factory stub; carry whichever `other` has so
+        # a stub isn't silently dropped on merge. (In the eager build no node has a factory, so this is
+        # a no-op there.)
+        if other.has_table():
+            if not self.has_table():  # Easy case, just adopt it
                 self.table = other.table
-            else:  # We have a conflict so check conflict mode to decide what to do here
-                if table_conflict_mode == "override":
-                    self.table = other.table
-                elif table_conflict_mode == "ignore":
-                    pass
+                self._table_factory = other._table_factory
+            elif table_conflict_mode == "override":
+                self.table = other.table
+                self._table_factory = other._table_factory
+            # "ignore": keep self's table/factory
+
+        # Replay other's deferred fields through add_pending_field so they apply now if this node is
+        # already built, or defer to its build otherwise. (Empty in the eager build.)
+        for field_name, pending, override in other._pending_fields:
+            self.add_pending_field(field_name, pending, override=override)
 
         for child in other.children.values():
             self.add_child(

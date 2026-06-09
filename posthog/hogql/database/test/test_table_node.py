@@ -108,6 +108,34 @@ class TestTableNodeStub:
         node.add_pending_field("id", replacement, override=override)
         assert built.fields["id"] is (replacement if expect_replacement else existing)
 
+    def test_merge_with_carries_stub_factory_without_building(self):
+        # A stub merged on a name collision must keep its factory, not be dropped.
+        calls: list[int] = []
+        stub = TableNode(name="t")
+        stub._table_factory = self._factory(calls)
+        target = TableNode(name="t")
+
+        target.merge_with(stub)
+
+        assert target.has_table() is True
+        assert calls == []  # merge didn't build
+        built = target.get()
+        assert isinstance(built, _FakeTable)
+        assert len(calls) == 1  # built once, on access
+
+    def test_merge_with_combines_pending_fields(self):
+        stub = TableNode(name="t")
+        stub._table_factory = self._factory([])
+        reverse = StringDatabaseField(name="reverse_fk")
+        stub.add_pending_field("reverse_fk", reverse, override=False)
+        target = TableNode(name="t")
+
+        target.merge_with(stub)
+        built = target.get()
+
+        assert isinstance(built, Table)
+        assert built.fields["reverse_fk"] is reverse  # contributed field survived the merge
+
     def test_get_without_table_or_factory_raises(self):
         with pytest.raises(ResolutionError):
             TableNode(name="t").get()

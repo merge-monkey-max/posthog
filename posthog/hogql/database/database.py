@@ -615,6 +615,15 @@ class Database(BaseModel):
                     if isinstance(field, LazyJoin) and not should_keep_join(field):
                         del table.fields[field_name]
 
+            # An unbuilt stub's reverse-FK joins live in _pending_fields until it materializes; filter
+            # them here too, so a disallowed target can't slip back in when the stub later builds.
+            if node._pending_fields:
+                node._pending_fields[:] = [
+                    spec
+                    for spec in node._pending_fields
+                    if not (isinstance(spec[1], LazyJoin) and not should_keep_join(spec[1]))
+                ]
+
             for child in node.children.values():
                 visit(child)
 
@@ -623,8 +632,11 @@ class Database(BaseModel):
     def prune_to_table_names(self, allowed_table_names: set[str]) -> None:
         def prune_node(node: TableNode, chain: list[str]) -> bool:
             full_name = ".".join(chain)
-            keep_table = node.table is not None and (
-                full_name in allowed_table_names or (len(chain) > 0 and self._is_helper_function_table(node.table))
+            # has_table() so an unbuilt stub (table is None, factory set) is kept by name without being
+            # forced to build; the helper-function-table check only applies to an already-built table.
+            keep_table = node.has_table() and (
+                full_name in allowed_table_names
+                or (len(chain) > 0 and node.table is not None and self._is_helper_function_table(node.table))
             )
 
             pruned_children: dict[str, TableNode] = {}
