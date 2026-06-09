@@ -44,9 +44,6 @@ env:
     CLICKHOUSE_TEST_CLUSTER_SECURE: 'False'
     CLICKHOUSE_TEST_CLUSTER_VERIFY: 'False'
     TEST: 1
-    # TEMP (revert before merge): run the whole backend suite against the lazy warehouse-table build
-    # path to validate lazy ≡ eager across all tests. Inert in prod (gated on TEST in app code).
-    HOGQL_LAZY_WAREHOUSE_TABLES: '1'
     CLICKHOUSE_SERVER_IMAGE_VERSION: ${{ github.event.inputs.clickhouseServerVersion || '' }}
     CLICKHOUSE_COMPAT_PYTEST_TARGETS: 'posthog/clickhouse ee/clickhouse'
     OBJECT_STORAGE_ENABLED: 'True'
