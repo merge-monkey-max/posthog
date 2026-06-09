@@ -36,10 +36,14 @@ def add_postgres_foreign_key_lazy_joins(
     warehouse_table: DataWarehouseTable,
     database: DatabaseTableLookup,
     schemas: Sequence[ExternalDataSchema],
+    field_names_by_name: dict[str, set[str]] | None = None,
 ) -> None:
     """Wire a warehouse table's foreign keys, emitting forward/reverse joins onto the source/target
     *nodes* by name (via add_pending_field). Works from the source's name and column metadata, so it can
-    run before the source (a deferred stub) is built and never forces it to build."""
+    run before the source (a deferred stub) is built and never forces it to build.
+
+    `field_names_by_name` maps each warehouse table's name to the field names it will expose, so FK
+    inference can resolve a target's columns without building it."""
     columns = warehouse_table.columns or {}
     # The field names the built table will expose (after redefinitions / dropped columns). Checking
     # against these — not raw columns — keeps FK wiring byte-identical to the eager build, which
@@ -80,6 +84,7 @@ def add_postgres_foreign_key_lazy_joins(
             source_name=source_name,
             warehouse_table=warehouse_table,
             database=database,
+            field_names_by_name=field_names_by_name or {},
         )
         if inferred_foreign_key is None:
             continue
@@ -303,36 +308,33 @@ def _find_inferred_foreign_key(
     source_name: str,
     warehouse_table: DataWarehouseTable,
     database: DatabaseTableLookup,
+    field_names_by_name: dict[str, set[str]],
 ) -> WarehouseForeignKey | None:
     source_table_name = source_name
 
     for candidate in _candidate_target_tables(base_name=base_name, namespace=namespace):
-        if not database.has_table(candidate):
+        if not database.has_table(candidate) or candidate == source_table_name:
             continue
 
-        # NOTE: inference still builds the candidate target to inspect its columns (below); that's the
-        # one remaining FK-path lazy-breaker, kept for exact equivalence with the eager field set.
-        target_hogql_table = database.get_table(candidate)
-        target_table_name = target_hogql_table.name if isinstance(target_hogql_table.name, str) else None
-        if target_table_name is None or target_table_name == source_table_name:
+        # Read the target's field names from metadata (no build). hogql_field_names() equals the built
+        # field set (pinned by test), so this is equivalent to inspecting the built table. Fall back to
+        # building only for a candidate that isn't a known warehouse table (e.g. a view) — uncommon, and
+        # preserves the prior behavior there.
+        target_field_names = field_names_by_name.get(candidate)
+        if target_field_names is None:
+            target_hogql_table = database.get_table(candidate)
+            if not isinstance(target_hogql_table, Table) or not isinstance(target_hogql_table.name, str):
+                continue
+            target_field_names = set(target_hogql_table.fields)
+
+        if not _is_same_external_scope(source_table_name, candidate, warehouse_table, database):
             continue
 
-        if not _is_same_external_scope(source_table_name, target_table_name, warehouse_table, database):
-            continue
-
-        target_column = _find_inferred_target_column(column=column, target_hogql_table=target_hogql_table)
+        target_column = next((name for name in (column, "id") if name in target_field_names), None)
         if target_column is None:
             continue
 
         return WarehouseForeignKey(column=column, target_table=candidate, target_column=target_column)
-
-    return None
-
-
-def _find_inferred_target_column(*, column: str, target_hogql_table: Table) -> str | None:
-    for candidate in (column, "id"):
-        if target_hogql_table.fields.get(candidate) is not None:
-            return candidate
 
     return None
 

@@ -154,10 +154,8 @@ class TestLazyWarehouseBuild(BaseTest):
         built = set(table.hogql_definition().fields)
         assert table.hogql_field_names() == built, f"symmetric diff: {table.hogql_field_names() ^ built}"
 
-    def test_lazy_bare_name_fk_resolves_identically(self) -> None:
-        # Regression: Postgres FK joins are wired onto a table's dotted name, but a query may reference
-        # the table by its bare name. The bare and dotted nodes share one pending-fields list, so the
-        # forward FK (and the reverse FK on the target) must be visible from either name in lazy mode.
+    def _create_inferred_fk_tables(self) -> None:
+        # `fk_table.dim_id` infers a forward FK `dim` on fk_table and a reverse FK `fk_tables` on dim.
         source = ExternalDataSource.objects.get(team=self.team, source_id="src")
         cred = DataWarehouseCredential.objects.get(team=self.team)
         DataWarehouseTable.objects.create(
@@ -181,12 +179,25 @@ class TestLazyWarehouseBuild(BaseTest):
             url_pattern="s3://bucket/dim/*",
             columns=COLUMNS,
         )
-        # `dim_id` infers a forward FK `dim` on fk_table and a reverse FK `fk_tables` on dim; query each
-        # via its bare name.
+
+    def test_lazy_bare_name_fk_resolves_identically(self) -> None:
+        # Regression: Postgres FK joins are wired onto a table's dotted name, but a query may reference
+        # the table by its bare name. The bare and dotted nodes share one pending-fields list, so the
+        # forward FK (and the reverse FK on the target) must be visible from either name in lazy mode.
+        self._create_inferred_fk_tables()
         for query in ("SELECT dim.id FROM fk_table", "SELECT fk_tables.id FROM dim"):
             eager = self._sql(self._build(lazy=False), query)
             lazy = self._sql(self._build(lazy=True), query)
             assert lazy == eager, f"lazy != eager for {query!r}\nlazy:  {lazy}\neager: {eager}"
+
+    def test_lazy_inference_does_not_build_target(self) -> None:
+        # FK inference resolves a target's columns from metadata, so wiring an inferred FK must not
+        # build the target table during the (lazy) build phase.
+        self._create_inferred_fk_tables()
+        db = self._build(lazy=True)
+        dim = db.get_table_node("postgres.dim")
+        assert dim._table_factory is not None and dim.table is None  # registered but not built
+        assert self._built_warehouse_count(db) == 0
 
     def _view_node(self, db: Database) -> TableNode:
         node = db.tables.children["my_view"]

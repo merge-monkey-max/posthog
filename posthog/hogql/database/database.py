@@ -1611,12 +1611,18 @@ class Database(BaseModel):
         database._add_views(views)
 
         with timings.measure("warehouse_foreign_keys", emit_span=True):
+            # The field names each warehouse table will expose, so FK inference can resolve a target's
+            # columns from metadata instead of building it (keeping the lazy build lazy).
+            warehouse_field_names_by_name = {
+                name: model.hogql_field_names() for name, model in warehouse_tables_to_process
+            }
             for source_name, warehouse_table_model in warehouse_tables_to_process:
                 add_postgres_foreign_key_lazy_joins(
                     source_name=source_name,
                     warehouse_table=warehouse_table_model,
                     database=database,
                     schemas=_get_active_external_data_schemas(warehouse_table_model),
+                    field_names_by_name=warehouse_field_names_by_name,
                 )
 
         with timings.measure("data_warehouse_joins", emit_span=True):
