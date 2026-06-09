@@ -7877,6 +7877,23 @@ export namespace Schemas {
       download_url: string | null;
     }
 
+    export interface AssignCredential {
+      /** Id of one of your own unassigned personal API keys to assign to this gateway. */
+      credential_id: string;
+    }
+
+    export interface AssignableCredential {
+      /** Personal API key id. */
+      readonly id: string;
+      /** The key's human-readable label. */
+      readonly label: string;
+      /**
+         * When the key was last used, if ever.
+         * @nullable
+         */
+      readonly last_used_at: string | null;
+    }
+
     export interface AsyncDeletionStatus {
       /** The UUID of the person whose events are queued for deletion. */
       person_uuid: string;
@@ -9922,6 +9939,28 @@ export namespace Schemas {
       BigQuery: 'BigQuery',
     } as const;
 
+    /**
+     * * `personal_api_key` - personal_api_key
+    * `oauth_application` - oauth_application
+     */
+    export type CredentialTypeEnum = typeof CredentialTypeEnum[keyof typeof CredentialTypeEnum];
+
+
+    export const CredentialTypeEnum = {
+      PersonalApiKey: 'personal_api_key',
+      OauthApplication: 'oauth_application',
+    } as const;
+
+    export interface BindCredential {
+      /** Which kind of credential to reassign.
+
+      * `personal_api_key` - personal_api_key
+      * `oauth_application` - oauth_application */
+      credential_type: CredentialTypeEnum;
+      /** Id of the credential to reassign to this gateway. */
+      credential_id: string;
+    }
+
     export interface BlastRadius {
       /** Number of users matching the filters */
       affected: number;
@@ -9949,6 +9988,29 @@ export namespace Schemas {
       true_label?: string;
       /** Optional label for a false value. */
       false_label?: string;
+    }
+
+    export interface BoundOAuthApplication {
+      /** OAuth application id. */
+      readonly id: string;
+      /** The application's name. */
+      readonly name: string;
+      /** The application's OAuth client id. */
+      readonly client_id: string;
+    }
+
+    export interface BoundPersonalAPIKey {
+      /** Personal API key id. */
+      readonly id: string;
+      /** The key's human-readable label. */
+      readonly label: string;
+      /** The user the personal API key belongs to. */
+      readonly user: UserBasic;
+      /**
+         * When the key was last used, if ever.
+         * @nullable
+         */
+      readonly last_used_at: string | null;
     }
 
     export interface BreakdownItem {
@@ -18572,6 +18634,28 @@ export namespace Schemas {
       deleted: boolean;
     }
 
+    export interface Gateway {
+      readonly id: string;
+      /**
+         * Lowercase, URL-safe identifier (letters, digits, '-' or '_', no leading/trailing separator). This is the $ai_gateway_slug billing-attribution value the LLM gateway records for every request a bound credential makes.
+         * @maxLength 64
+         */
+      slug: string;
+      readonly created_at: string;
+      /** @nullable */
+      readonly updated_at: string | null;
+      readonly created_by: UserBasic | null;
+      /** Number of personal API keys and OAuth applications that attribute usage to this gateway. */
+      readonly bound_credentials_count: number;
+    }
+
+    export interface GatewayBoundCredentials {
+      /** Personal API keys bound to this gateway. */
+      readonly personal_api_keys: readonly BoundPersonalAPIKey[];
+      /** OAuth applications bound to this gateway. */
+      readonly oauth_applications: readonly BoundOAuthApplication[];
+    }
+
     export type GenerateRequestStepsItem = { [key: string]: unknown };
 
     export interface GenerateRequest {
@@ -24547,6 +24631,15 @@ export namespace Schemas {
       results: FolderInstructionsVersion[];
     }
 
+    export interface PaginatedGatewayList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: Gateway[];
+    }
+
     export interface PaginatedGroupUsageMetricList {
       count: number;
       /** @nullable */
@@ -29876,6 +29969,21 @@ export namespace Schemas {
          * @minimum 0
          */
       base_version?: number;
+    }
+
+    export interface PatchedGateway {
+      readonly id?: string;
+      /**
+         * Lowercase, URL-safe identifier (letters, digits, '-' or '_', no leading/trailing separator). This is the $ai_gateway_slug billing-attribution value the LLM gateway records for every request a bound credential makes.
+         * @maxLength 64
+         */
+      slug?: string;
+      readonly created_at?: string;
+      /** @nullable */
+      readonly updated_at?: string | null;
+      readonly created_by?: UserBasic | null;
+      /** Number of personal API keys and OAuth applications that attribute usage to this gateway. */
+      readonly bound_credentials_count?: number;
     }
 
     export interface PatchedGroupType {
@@ -48963,6 +49071,17 @@ export namespace Schemas {
      * The flag ID
      */
     key?: string;
+    };
+
+    export type GatewaysListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
     };
 
     export type GroupsListParams = {
