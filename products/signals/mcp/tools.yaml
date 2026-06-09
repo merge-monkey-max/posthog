@@ -179,6 +179,22 @@ tools:
             required; `enabled` and `config` are optional and keep their current values if omitted). Prefer
             `inbox-source-configs-partial-update` when you only need to flip `enabled` or tweak `config`. Enabling the
             session_analysis_cluster source requires the organization to have approved AI data processing.
+    signals-scout-config-create:
+        operation: signals_scout_config_create
+        enabled: true
+        scopes:
+            - signal_scout:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Create or update a scout config
+        description: >
+            Create the per-scout config for a `signals-scout-*` skill, or update it in place if one already exists
+            (upsert keyed on `skill_name`). Set `emit` (false = dry-run: the scout runs and logs but writes nothing to
+            the inbox), `run_interval_minutes` (10–43200), and `enabled` at authoring time, without waiting for the
+            coordinator to materialize the row on its next tick. The skill must already exist on this project — author
+            it first. Omitted posture fields keep their defaults on create and are left untouched when the row exists.
     signals-scout-config-list:
         operation: signals_scout_config_list
         enabled: true
