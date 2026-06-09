@@ -20,6 +20,8 @@ interface UseChartDrawOptions {
     drawHover: (args: ChartDrawArgs) => DrawHoverResult
     /** Duration (ms) of the hover-overlay fade-in/out. `0` disables. */
     hoverAnimationMs?: number
+    /** Data reveal progress (0..1) forwarded to the static draw — redraws when it changes. */
+    revealProgress?: number
 }
 
 export function useChartDraw({
@@ -35,6 +37,7 @@ export function useChartDraw({
     drawStatic,
     drawHover,
     hoverAnimationMs = 0,
+    revealProgress = 1,
 }: UseChartDrawOptions): void {
     // Cancel the prior RAF on effect re-run — relying on cleanup ordering alone leaves a
     // window where a stale RAF can paint after the new setup runs.
@@ -63,6 +66,7 @@ export function useChartDraw({
                 theme,
                 hoverProgress: 1,
                 resetHoverFade: () => 1,
+                revealProgress,
             })
             ctx.restore()
         })
@@ -73,7 +77,7 @@ export function useChartDraw({
             }
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [ctx, dimensions, scales, series, labels, theme, drawStatic])
+    }, [ctx, dimensions, scales, series, labels, theme, drawStatic, revealProgress])
 
     useHoverAnimation({
         overlayCtx,
