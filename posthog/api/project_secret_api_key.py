@@ -29,7 +29,7 @@ from posthog.scopes import (
     PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION,
 )
 
-MAX_PROJECT_SECRET_API_KEYS_PER_TEAM = 10
+MAX_PROJECT_SECRET_API_KEYS_PER_TEAM = 50
 
 
 class ProjectSecretAPIKeySerializer(serializers.ModelSerializer):
@@ -139,6 +139,7 @@ class ProjectSecretAPIKeySerializer(serializers.ModelSerializer):
 @extend_schema(extensions={"x-product": "core"})
 class ProjectSecretAPIKeyViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     scope_object = "project"
+    scope_object_write_actions = ["create", "update", "partial_update", "patch", "destroy", "roll"]
     lookup_field = "id"
     serializer_class = ProjectSecretAPIKeySerializer
     permission_classes = [TimeSensitiveActionPermission, TeamMemberStrictManagementPermission]
