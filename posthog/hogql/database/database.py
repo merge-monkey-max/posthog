@@ -1173,9 +1173,19 @@ class Database(BaseModel):
         )
 
     @staticmethod
-    def _build_from_sources(sources: HogQLDatabaseSources, timings: HogQLTimings | None = None) -> "Database":
+    def _build_from_sources(
+        sources: HogQLDatabaseSources,
+        timings: HogQLTimings | None = None,
+        *,
+        lazy_warehouse_tables: bool = False,
+    ) -> "Database":
         """Construct the HogQL Database purely from already-fetched sources. Performs no I/O: every
-        Postgres query and feature-flag check was done up front in Database._fetch_sources."""
+        Postgres query and feature-flag check was done up front in Database._fetch_sources.
+
+        Warehouse tables are registered as deferred stubs. With lazy_warehouse_tables off (the default)
+        they're all built immediately, byte-identically to the eager build; with it on (and not a
+        direct-connection or dataWarehouseEventsModifiers query) each is built only when a query
+        references it."""
         if timings is None:
             timings = HogQLTimings()
 
@@ -1365,24 +1375,32 @@ class Database(BaseModel):
                         continue
 
                     with timings.measure(f"table_{table.name}"):
-                        s3_table, sync_warnings = _build_warehouse_table_definition(
-                            table, modifiers, now=sync_warnings_now
+                        keys = (
+                            _get_warehouse_table_keys(table, direct_query=database._is_direct_query())
+                            if table.external_data_source
+                            else []
                         )
-                        if sync_warnings:
-                            database._data_warehouse_sync_warnings[str(table.id)] = sync_warnings
-                        primary_table = s3_table
+                        # The name the built table carries (and what FK wiring references): the first
+                        # dotted key for an external table, else the bare name.
+                        primary_name = keys[0] if keys else table.name
+                        table_factory = _make_warehouse_table_factory(
+                            table, modifiers, now=sync_warnings_now, name=primary_name, database=database
+                        )
 
+                        # Register the table as a deferred stub: the bare-name node and the (index-0)
+                        # dotted node share one factory, so they materialize one object on first access.
                         if table.external_data_source:
                             if not database._is_direct_query():
-                                warehouse_tables.add_child(TableNode(name=table.name, table=s3_table))
+                                bare_node = TableNode(name=table.name)
+                                bare_node._table_factory = table_factory
+                                warehouse_tables.add_child(bare_node)
                         else:
-                            self_managed_warehouse_tables.add_child(TableNode(name=table.name, table=s3_table))
+                            self_managed_node = TableNode(name=table.name)
+                            self_managed_node._table_factory = table_factory
+                            self_managed_warehouse_tables.add_child(self_managed_node)
 
                         if table.external_data_source:
-                            for index, table_key in enumerate(
-                                _get_warehouse_table_keys(table, direct_query=database._is_direct_query())
-                            ):
-                                table_for_key = s3_table if index == 0 else s3_table.model_copy(deep=True)
+                            for index, table_key in enumerate(keys):
                                 table_chain = table_key.split(".")
                                 table_conflict_mode: Literal["override", "ignore"] = (
                                     "override"
@@ -1393,23 +1411,27 @@ class Database(BaseModel):
                                     else "ignore"
                                 )
 
+                                # index 0 shares the table's factory; extra keys deep-copy it under their
+                                # own name (matches the eager per-key model_copy).
+                                key_factory = (
+                                    table_factory
+                                    if index == 0
+                                    else _make_warehouse_table_copy_factory(table_factory, name=".".join(table_chain))
+                                )
                                 # For a chain of type a.b.c, we want to create a nested table node
                                 # where a is the parent, b is the child of a, and c is the child of b
                                 # where a.b.c will contain the table
                                 warehouse_tables.add_child(
-                                    TableNode.create_nested_for_chain(table_chain, table_for_key),
+                                    TableNode.create_nested_for_chain(table_chain, factory=key_factory),
                                     table_conflict_mode=table_conflict_mode,
                                 )
 
                                 joined_table_chain = ".".join(table_chain)
-                                table_for_key.name = joined_table_chain
                                 warehouse_tables_dot_notation_mapping[joined_table_chain] = table.name
                                 if table.external_data_source.access_method == ExternalDataSource.AccessMethod.DIRECT:
                                     database._direct_access_warehouse_table_names.add(joined_table_chain)
-                                if index == 0:
-                                    primary_table = table_for_key
 
-                        warehouse_tables_to_process.append((cast(str, primary_table.name), table))
+                        warehouse_tables_to_process.append((cast(str, primary_name), table))
 
         db_span.set_attribute("warehouse_table_count", len(sources.warehouse_tables))
 
@@ -1652,6 +1674,13 @@ class Database(BaseModel):
 
                 except Exception as e:
                     capture_exception(e)
+
+        # Lazy build only applies to the common path; direct-connection and dataWarehouseEventsModifiers
+        # queries build everything (the modifier path mutates named tables, which forces their build).
+        lazy = lazy_warehouse_tables and not database._is_direct_query() and not modifiers.dataWarehouseEventsModifiers
+        if not lazy:
+            with timings.measure("drain_warehouse_stubs", emit_span=True):
+                _drain_stub_tables(database.tables)
 
         database.apply_schema_scope()
 
@@ -1903,6 +1932,56 @@ def _build_warehouse_table_definition(
             fields=s3_table.fields, parent_table=s3_table, hidden=True
         )
     return s3_table, sync_warnings
+
+
+def _make_warehouse_table_factory(
+    warehouse_table: DataWarehouseTable,
+    modifiers: HogQLQueryModifiers,
+    *,
+    now: datetime,
+    name: str,
+    database: "Database",
+) -> Callable[[], Table]:
+    """A deferred builder for one warehouse table: builds its definition on first call and caches it,
+    so every node that references the table (its bare name and dotted name) shares one built object,
+    and registers its sync warnings at build time. Lets the build defer this per-table CPU work to the
+    tables a query actually touches."""
+    cache: list[Table] = []
+
+    def factory() -> Table:
+        if not cache:
+            s3_table, sync_warnings = _build_warehouse_table_definition(warehouse_table, modifiers, now=now)
+            s3_table.name = name
+            if sync_warnings:
+                database._data_warehouse_sync_warnings[str(warehouse_table.id)] = sync_warnings
+            cache.append(s3_table)
+        return cache[0]
+
+    return factory
+
+
+def _make_warehouse_table_copy_factory(base_factory: Callable[[], Table], *, name: str) -> Callable[[], Table]:
+    """A deferred deep-copy of a table built by `base_factory`, under a different name — mirrors the
+    eager path's per-key model_copy for tables exposed under more than one dotted key."""
+    cache: list[Table] = []
+
+    def factory() -> Table:
+        if not cache:
+            copy = base_factory().model_copy(deep=True)
+            copy.name = name
+            cache.append(copy)
+        return cache[0]
+
+    return factory
+
+
+def _drain_stub_tables(node: TableNode) -> None:
+    """Eagerly build every deferred-stub table in the tree (the default, non-lazy behaviour): walk the
+    nodes and materialize any that still have a factory. Equivalent to building them inline."""
+    if node.table is None and node._table_factory is not None:
+        node.get()
+    for child in node.children.values():
+        _drain_stub_tables(child)
 
 
 def _attach_external_data_sources(

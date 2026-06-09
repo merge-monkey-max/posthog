@@ -406,7 +406,12 @@ class TableNode(BaseModel):
         return names
 
     @staticmethod
-    def create_nested_for_chain(chain: list[str], table: Table) -> "TableNode":
+    def create_nested_for_chain(
+        chain: list[str],
+        table: Optional["FieldOrTable"] = None,
+        *,
+        factory: Optional[Callable[[], "FieldOrTable"]] = None,
+    ) -> "TableNode":
         assert len(chain) > 0
 
         # Create a deeply nested table node structure
@@ -417,8 +422,11 @@ class TableNode(BaseModel):
             current.add_child(child)
             current = child
 
-        # Add the table at the end
-        current.table = table
+        # Put the table (or a deferred-build factory) at the leaf.
+        if factory is not None:
+            current._table_factory = factory
+        else:
+            current.table = table
 
         return start
 
