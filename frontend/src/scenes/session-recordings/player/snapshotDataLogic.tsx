@@ -7,7 +7,7 @@ import posthog from 'posthog-js'
 import { keyForSource } from '@posthog/replay-shared'
 import { SnapshotStore, SourceLoadingState } from '@posthog/replay-shared'
 
-import api, { RecordingDeletedError } from 'lib/api'
+import api, { ApiError, RecordingDeletedError } from 'lib/api'
 import 'lib/dayjs'
 import { parseEncodedSnapshots } from 'scenes/session-recordings/player/snapshot-processing/process-all-snapshots'
 import { windowIdRegistryLogic } from 'scenes/session-recordings/player/windowIdRegistryLogic'
@@ -27,6 +27,22 @@ import type { snapshotDataLogicType } from './snapshotDataLogicType'
 const DEFAULT_V2_POLLING_INTERVAL_MS: number = 10000
 const MAX_V2_POLLING_INTERVAL_MS = 60000
 const POLLING_INACTIVITY_TIMEOUT_MS = 5 * MAX_V2_POLLING_INTERVAL_MS
+// Cap on an honoured Retry-After so a large value from a rate-limited upstream can't freeze the
+// player for minutes; beyond this we wait this long and then fall through to the normal retry/give-up.
+const MAX_SNAPSHOT_RETRY_AFTER_MS = 30000
+
+// On a 429 the backend passes through the recording API's Retry-After — obey it (capped) instead of
+// our own backoff so we don't hammer a rate-limited upstream. Returns null for anything else.
+function retryAfterMsFromError(error: unknown): number | null {
+    if (!(error instanceof ApiError) || error.status !== 429) {
+        return null
+    }
+    const seconds = parseInt(error.headers?.get('Retry-After') ?? '', 10)
+    if (isNaN(seconds) || seconds <= 0) {
+        return null
+    }
+    return Math.min(seconds * 1000, MAX_SNAPSHOT_RETRY_AFTER_MS)
+}
 
 export interface SnapshotLogicProps {
     sessionRecordingId: SessionRecordingId
@@ -71,6 +87,9 @@ export const snapshotDataLogic = kea<snapshotDataLogicType>([
         updatePlaybackPosition: (timestamp: number) => ({ timestamp }),
         setPlayerActive: (active: boolean) => ({ active }),
         loadAllSources: true,
+        // dispatched once a source's snapshots fail to load and the retries are exhausted —
+        // lets the player leave the buffering state instead of hanging forever
+        snapshotLoadingPermanentlyFailed: true,
         // dispatch after any mutation to cache.store or cache.scheduler —
         // these live outside Kea's reactivity and need explicit invalidation
         storeUpdated: true,
@@ -392,12 +411,28 @@ export const snapshotDataLogic = kea<snapshotDataLogicType>([
             actions.loadNextSnapshotSource()
         },
 
-        loadSnapshotsForSourceFailure: async (_, breakpoint) => {
-            cache.loadFailureCount = (cache.loadFailureCount ?? 0) + 1
-            if (cache.loadFailureCount > 3) {
+        loadSnapshotsForSourceFailure: async ({ errorObject }, breakpoint) => {
+            // A non-retriable client error (a 4xx other than a 429 back-off — e.g. a 404 for a
+            // permanently-gone block, or a 4xx the backend passed through as-is) won't succeed on
+            // retry, so fail fast instead of burning the retry budget. A 429 falls through to the
+            // Retry-After-aware backoff below.
+            const status = errorObject instanceof ApiError ? errorObject.status : undefined
+            if (status !== undefined && status >= 400 && status < 500 && status !== 429) {
+                actions.snapshotLoadingPermanentlyFailed()
                 return
             }
-            await breakpoint(cache.loadFailureCount * 2000)
+
+            cache.loadFailureCount = (cache.loadFailureCount ?? 0) + 1
+            // The backend already retries transient block fetches, so we only need a couple of
+            // client-side retries (with backoff) on top before giving up.
+            if (cache.loadFailureCount > 2) {
+                // Retries exhausted — signal a terminal failure so the player can surface an
+                // actionable error instead of staying stuck on "Buffering…" indefinitely.
+                actions.snapshotLoadingPermanentlyFailed()
+                return
+            }
+            // Honor a passed-through Retry-After on a 429, else use our own escalating backoff.
+            await breakpoint(retryAfterMsFromError(errorObject) ?? cache.loadFailureCount * 2000)
             actions.loadNextSnapshotSource()
         },
 

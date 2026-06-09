@@ -1,8 +1,9 @@
+import { expectLogic } from 'kea-test-utils'
 import { EventType, IncrementalSource, NodeType, mutationData } from 'posthog-js/rrweb-types'
 
 import { chunkMutationSnapshot, MUTATION_CHUNK_SIZE } from '@posthog/replay-shared'
 
-import { RecordingDeletedError } from 'lib/api'
+import { ApiError, RecordingDeletedError } from 'lib/api'
 import { encodedWebSnapshotData } from 'scenes/session-recordings/player/__mocks__/encoded-snapshot-data'
 import { parseEncodedSnapshots } from 'scenes/session-recordings/player/snapshot-processing/process-all-snapshots'
 
@@ -69,6 +70,53 @@ describe('snapshotDataLogic', () => {
             expect(logic.values.isRecordingDeleted).toBe(true)
             expect(logic.values.recordingDeletedAt).toBe(null)
             expect(logic.values.recordingDeletedBy).toBe(null)
+        })
+    })
+
+    describe('permanent load failure', () => {
+        it('signals a permanent failure once snapshot load retries are exhausted', async () => {
+            // The handler gives up once loadFailureCount exceeds 2 (the guard is `> 2`). Seed it at
+            // 2 so the next failure is the terminal one: the handler increments to 3, trips the
+            // guard, and dispatches snapshotLoadingPermanentlyFailed instead of retrying.
+            logic.cache.loadFailureCount = 2
+
+            await expectLogic(logic, () => {
+                logic.actions.loadSnapshotsForSourceFailure('boom', new Error('boom'))
+            }).toDispatchActions(['snapshotLoadingPermanentlyFailed'])
+        })
+
+        it('fails fast on a 404 without burning the retry budget', async () => {
+            // A 404 means a block is permanently gone, so the handler must give up immediately
+            // rather than retrying — no loadNextSnapshotSource, and the failure counter untouched.
+            await expectLogic(logic, () => {
+                logic.actions.loadSnapshotsForSourceFailure('gone', new ApiError('not found', 404))
+            })
+                .toDispatchActions(['snapshotLoadingPermanentlyFailed'])
+                .toNotHaveDispatchedActions(['loadNextSnapshotSource'])
+
+            expect(logic.cache.loadFailureCount).toBeUndefined()
+        })
+
+        it('treats a 429 as retriable (budgeted), not fail-fast', async () => {
+            // Unlike a 404, a 429 is a back-off-and-retry signal, so it goes through the normal
+            // bounded retry path. With the budget already exhausted the next 429 ends terminally.
+            logic.cache.loadFailureCount = 2
+
+            await expectLogic(logic, () => {
+                logic.actions.loadSnapshotsForSourceFailure('slow down', new ApiError('rate limited', 429))
+            }).toDispatchActions(['snapshotLoadingPermanentlyFailed'])
+        })
+
+        it('fails fast on a non-429 client error without burning the retry budget', async () => {
+            // A 4xx other than a 429 is a permanent client error — fail fast like a 404 rather than
+            // retrying something that won't succeed.
+            await expectLogic(logic, () => {
+                logic.actions.loadSnapshotsForSourceFailure('forbidden', new ApiError('forbidden', 403))
+            })
+                .toDispatchActions(['snapshotLoadingPermanentlyFailed'])
+                .toNotHaveDispatchedActions(['loadNextSnapshotSource'])
+
+            expect(logic.cache.loadFailureCount).toBeUndefined()
         })
     })
 

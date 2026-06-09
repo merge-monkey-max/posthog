@@ -3,8 +3,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 
-from posthog.session_recordings.recordings.errors import BlockFetchError, RecordingDeletedError
-from posthog.session_recordings.recordings.recording_api_client import RecordingApiClient, recording_api_client
+from posthog.session_recordings.recordings.errors import (
+    BlockFetchClientError,
+    BlockNotFoundError,
+    RecordingDeletedError,
+    TransientBlockFetchError,
+)
+from posthog.session_recordings.recordings.recording_api_client import (
+    _MAX_INLINE_RETRY_AFTER_SECONDS,
+    BLOCK_FETCH_RETRY_COUNTER,
+    RecordingApiClient,
+    _parse_retry_after,
+    recording_api_client,
+)
 
 
 class TestRecordingApiClient:
@@ -32,6 +43,13 @@ class TestFetchBlock:
     @pytest.fixture
     def client(self, mock_session):
         return RecordingApiClient(mock_session, "http://localhost:6740")
+
+    @pytest.fixture(autouse=True)
+    def _no_real_retry_sleep(self):
+        # tenacity's wait_random_exponential sleeps between retries via asyncio.sleep;
+        # stub it so the retry-exercising tests don't block in real time.
+        with patch("asyncio.sleep", new_callable=AsyncMock):
+            yield
 
     @pytest.mark.asyncio
     async def test_returns_compressed_bytes_by_default(self, client, mock_session):
@@ -85,7 +103,7 @@ class TestFetchBlock:
         )
 
     @pytest.mark.asyncio
-    async def test_404_raises_error(self, client, mock_session):
+    async def test_404_raises_block_not_found(self, client, mock_session):
         mock_response = AsyncMock()
         mock_response.status = 404
         mock_response.__aenter__ = AsyncMock(return_value=mock_response)
@@ -93,7 +111,8 @@ class TestFetchBlock:
 
         mock_session.get = MagicMock(return_value=mock_response)
 
-        with pytest.raises(BlockFetchError, match="Block not found"):
+        # A genuinely-missing block is a terminal BlockNotFoundError, not a transient BlockFetchError.
+        with pytest.raises(BlockNotFoundError, match="Block not found"):
             await client.fetch_block(
                 "key",
                 0,
@@ -139,7 +158,7 @@ class TestFetchBlock:
 
         mock_session.get = MagicMock(return_value=mock_response)
 
-        with pytest.raises(BlockFetchError, match="Failed to fetch block from Recording API"):
+        with pytest.raises(TransientBlockFetchError, match="Failed to fetch block from Recording API"):
             await client.fetch_block(
                 "key",
                 0,
@@ -147,6 +166,201 @@ class TestFetchBlock:
                 "session-123",
                 1,
             )
+
+        # 5xx is transient, so it should be retried up to the attempt limit before giving up.
+        assert mock_session.get.call_count == 3
+
+    @staticmethod
+    def _response_mock(
+        status: int,
+        *,
+        body: bytes | None = None,
+        raise_status: int | None = None,
+        headers: dict[str, str] | None = None,
+    ):
+        mock_response = AsyncMock()
+        mock_response.status = status
+        mock_response.read = AsyncMock(return_value=body)
+        if raise_status is not None:
+            mock_response.raise_for_status = MagicMock(
+                side_effect=aiohttp.ClientResponseError(
+                    request_info=MagicMock(), history=(), status=raise_status, headers=headers
+                )
+            )
+        else:
+            mock_response.raise_for_status = MagicMock()
+        mock_response.__aenter__ = AsyncMock(return_value=mock_response)
+        mock_response.__aexit__ = AsyncMock(return_value=None)
+        return mock_response
+
+    @pytest.mark.asyncio
+    async def test_retries_transient_error_then_succeeds(self, client, mock_session):
+        mock_session.get = MagicMock(
+            side_effect=[
+                self._response_mock(200, raise_status=503),
+                self._response_mock(200, body=b"recovered-data"),
+            ]
+        )
+
+        result = await client.fetch_block("key", 0, 100, "session-123", 1)
+
+        assert result == b"recovered-data"
+        assert mock_session.get.call_count == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status_code", [400, 401, 403, 422])
+    async def test_non_retriable_4xx_returned_as_is_not_retried(self, client, mock_session, status_code):
+        mock_session.get = MagicMock(return_value=self._response_mock(200, raise_status=status_code))
+
+        # A genuine client error is returned to the client as its own status, not masked as a 503.
+        with pytest.raises(BlockFetchClientError) as exc_info:
+            await client.fetch_block("key", 0, 100, "session-123", 1)
+
+        assert exc_info.value.status_code == status_code
+        assert exc_info.value.retry_after is None
+        # Fail fast without retrying — retrying a client error won't help.
+        assert mock_session.get.call_count == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status_code", [408, 429])
+    async def test_retries_back_off_4xx_then_succeeds(self, client, mock_session, status_code):
+        mock_session.get = MagicMock(
+            side_effect=[
+                self._response_mock(200, raise_status=status_code),
+                self._response_mock(200, body=b"recovered-data"),
+            ]
+        )
+
+        # 408/429 ask us to back off rather than signalling a permanent client error, so retry.
+        result = await client.fetch_block("key", 0, 100, "session-123", 1)
+
+        assert result == b"recovered-data"
+        assert mock_session.get.call_count == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status_code", [429, 503])
+    async def test_honors_retry_after_header(self, client, mock_session, status_code):
+        mock_session.get = MagicMock(
+            side_effect=[
+                self._response_mock(200, raise_status=status_code, headers={"Retry-After": "2"}),
+                self._response_mock(200, body=b"recovered-data"),
+            ]
+        )
+
+        with patch("asyncio.sleep", new_callable=AsyncMock) as sleep_mock:
+            result = await client.fetch_block("key", 0, 100, "session-123", 1)
+
+        assert result == b"recovered-data"
+        # The server told us when to come back, so the backoff honors it instead of guessing.
+        sleep_mock.assert_awaited_once_with(2.0)
+
+    @pytest.mark.asyncio
+    async def test_clamps_large_retry_after_for_retried_status(self, client, mock_session):
+        # A 503 stays retriable; its (large) Retry-After is clamped to the inline budget so it
+        # can't pin the request handler.
+        mock_session.get = MagicMock(
+            side_effect=[
+                self._response_mock(200, raise_status=503, headers={"Retry-After": "3600"}),
+                self._response_mock(200, body=b"recovered-data"),
+            ]
+        )
+
+        with patch("asyncio.sleep", new_callable=AsyncMock) as sleep_mock:
+            await client.fetch_block("key", 0, 100, "session-123", 1)
+
+        sleep_mock.assert_awaited_once_with(_MAX_INLINE_RETRY_AFTER_SECONDS)
+
+    @pytest.mark.asyncio
+    async def test_429_with_long_retry_after_is_handed_back_not_retried(self, client, mock_session):
+        # A 429 asking for longer than the inline budget must not be retried in-process; it becomes
+        # a BlockFetchClientError carrying the status + Retry-After for the client to obey.
+        mock_session.get = MagicMock(
+            return_value=self._response_mock(200, raise_status=429, headers={"Retry-After": "60"})
+        )
+
+        with pytest.raises(BlockFetchClientError) as exc_info:
+            await client.fetch_block("key", 0, 100, "session-123", 1)
+
+        assert exc_info.value.status_code == 429
+        assert exc_info.value.retry_after == "60"
+        # Not retried — we handed the back-off to the client instead of sleeping a worker.
+        assert mock_session.get.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_clamps_negative_retry_after_to_zero(self, client, mock_session):
+        # An HTTP-date Retry-After in the past parses to a negative delay; the wait must floor it
+        # to 0 rather than passing a negative sleep through.
+        mock_session.get = MagicMock(
+            side_effect=[
+                self._response_mock(200, raise_status=503, headers={"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}),
+                self._response_mock(200, body=b"recovered-data"),
+            ]
+        )
+
+        with patch("asyncio.sleep", new_callable=AsyncMock) as sleep_mock:
+            await client.fetch_block("key", 0, 100, "session-123", 1)
+
+        sleep_mock.assert_awaited_once_with(0.0)
+
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            ("2", 2.0),
+            ("0", 0.0),
+            ("", None),
+            ("   ", None),
+            ("soon", None),
+        ],
+    )
+    def test_parse_retry_after(self, value, expected):
+        assert _parse_retry_after(value) == expected
+
+    def test_parse_retry_after_http_date(self):
+        # A past HTTP-date is negative seconds-from-now; a far-future one is positive. Locks the
+        # date branch and its tz-naive handling without depending on the exact current time.
+        past = _parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT")
+        future = _parse_retry_after("Mon, 01 Jan 2099 00:00:00 GMT")
+        assert past is not None and past < 0
+        assert future is not None and future > 0
+
+    @pytest.mark.asyncio
+    async def test_counts_retry_attempt_and_recovery(self, client, mock_session):
+        attempts_before = BLOCK_FETCH_RETRY_COUNTER.labels(outcome="attempt")._value.get()
+        recovered_before = BLOCK_FETCH_RETRY_COUNTER.labels(outcome="recovered")._value.get()
+
+        mock_session.get = MagicMock(
+            side_effect=[
+                self._response_mock(200, raise_status=503),
+                self._response_mock(200, body=b"recovered-data"),
+            ]
+        )
+
+        await client.fetch_block("key", 0, 100, "session-123", 1)
+
+        # One retry happened, and that retry recovered the fetch — both must be counted.
+        assert BLOCK_FETCH_RETRY_COUNTER.labels(outcome="attempt")._value.get() == attempts_before + 1
+        assert BLOCK_FETCH_RETRY_COUNTER.labels(outcome="recovered")._value.get() == recovered_before + 1
+
+    @pytest.mark.asyncio
+    async def test_does_not_count_recovery_on_first_try_success(self, client, mock_session):
+        recovered_before = BLOCK_FETCH_RETRY_COUNTER.labels(outcome="recovered")._value.get()
+
+        mock_session.get = MagicMock(return_value=self._response_mock(200, body=b"data"))
+
+        await client.fetch_block("key", 0, 100, "session-123", 1)
+
+        # No retry was needed, so nothing recovered.
+        assert BLOCK_FETCH_RETRY_COUNTER.labels(outcome="recovered")._value.get() == recovered_before
+
+    @pytest.mark.asyncio
+    async def test_does_not_retry_404(self, client, mock_session):
+        mock_session.get = MagicMock(return_value=self._response_mock(404))
+
+        with pytest.raises(BlockNotFoundError, match="Block not found"):
+            await client.fetch_block("key", 0, 100, "session-123", 1)
+
+        # A genuinely-missing block is terminal — fail fast without retrying.
+        assert mock_session.get.call_count == 1
 
 
 class TestListBlocks:

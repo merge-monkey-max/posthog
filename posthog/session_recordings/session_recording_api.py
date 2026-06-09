@@ -97,7 +97,13 @@ from posthog.session_recordings.models.session_recording_event import SessionRec
 from posthog.session_recordings.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents
 from posthog.session_recordings.recordings import recording_s3_client
-from posthog.session_recordings.recordings.errors import BlockFetchError, RecordingDeletedError
+from posthog.session_recordings.recordings.errors import (
+    BlockFetchClientError,
+    BlockNotFoundError,
+    RecordingDeletedError,
+    SnapshotRequestFailedError,
+    TransientBlockFetchError,
+)
 from posthog.session_recordings.recordings.recording_api_client import RecordingApiClient, recording_api_client
 from posthog.session_recordings.session_recording_v2_service import list_blocks, list_blocks_async
 from posthog.session_recordings.utils import (
@@ -162,6 +168,12 @@ FETCH_BLOCKS_HISTOGRAM = Histogram(
     "session_snapshots_fetch_blocks_seconds",
     "Time taken to fetch recording blocks from storage",
     labelnames=["decompress"],
+)
+
+BLOCK_FETCH_FAILURE_COUNTER = Counter(
+    "session_snapshots_block_fetch_failure_total",
+    "Block-fetch failures that failed a snapshot request, by reason (transient = retriable 503, not_found = terminal 404)",
+    labelnames=["reason"],
 )
 
 LOADING_V2_LTS_COUNTER = Counter(
@@ -1404,6 +1416,51 @@ class SessionRecordingViewSet(
                 },
                 status=status.HTTP_410_GONE,
             )
+        except BlockNotFoundError:
+            logger.warning(
+                "recording_block_not_found",
+                session_id=str(recording.session_id),
+                team_id=self.team.id,
+            )
+            BLOCK_FETCH_FAILURE_COUNTER.labels(reason="not_found").inc()
+            # A permanently-missing block is terminal — return a non-retriable 404 so the player
+            # surfaces an error instead of retrying a block that will never load.
+            return Response(
+                {"error": "A recording block could not be found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        except BlockFetchClientError as e:
+            logger.warning(
+                "recording_block_fetch_client_error",
+                session_id=str(recording.session_id),
+                team_id=self.team.id,
+                status_code=e.status_code,
+                retry_after=e.retry_after,
+            )
+            BLOCK_FETCH_FAILURE_COUNTER.labels(reason="client_error").inc()
+            # A non-retriable upstream client error — return the status to the client as-is (a 429
+            # carries its Retry-After so the client can back off) rather than retrying or masking
+            # it as a transient 503.
+            message = (
+                "Too many requests loading this recording. Please try again shortly."
+                if e.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+                else "This recording could not be loaded."
+            )
+            response = Response({"error": message}, status=e.status_code)
+            if e.retry_after:
+                response["Retry-After"] = e.retry_after
+            return response
+        except SnapshotRequestFailedError as e:
+            logger.warning(
+                "recording_block_fetch_failed",
+                session_id=str(recording.session_id),
+                team_id=self.team.id,
+                failed_block_indices=e.failed_block_indices,
+            )
+            return Response(
+                {"error": "Failed to load recording block. Please try again later."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         except Exception as e:
             posthoganalytics.capture_exception(
                 e,
@@ -1786,7 +1843,16 @@ class SessionRecordingViewSet(
             except RecordingDeletedError:
                 # Let this propagate up to return a 410 response
                 raise
-            except BlockFetchError:
+            except BlockNotFoundError:
+                # A permanently-missing block is terminal — let it propagate so the endpoint
+                # returns a non-retriable response rather than the retriable 503 used for
+                # transient failures (a 404 block will never be recovered by retrying).
+                raise
+            except BlockFetchClientError:
+                # A non-retriable upstream client error (4xx) — let it propagate so the endpoint
+                # returns that status to the client as-is rather than masking it as a 503.
+                raise
+            except TransientBlockFetchError:
                 logger.exception(
                     "fetch_block_failed",
                     recording_id=recording.session_id,
@@ -1795,8 +1861,25 @@ class SessionRecordingViewSet(
                 )
                 return block_index, None
 
-        tasks = [fetch_single_block(block_index) for block_index in range(min_blob_key, max_blob_key + 1)]
-        results = await asyncio.gather(*tasks)
+        tasks = [
+            asyncio.ensure_future(fetch_single_block(block_index))
+            for block_index in range(min_blob_key, max_blob_key + 1)
+        ]
+        # gather runs without return_exceptions: transient failures are collected as None below,
+        # while a terminal BlockNotFoundError / RecordingDeletedError raises out and takes
+        # precedence over transient failures on sibling blocks (retrying wouldn't help anyway).
+        # On that terminal raise, cancel the still-running sibling fetches and await them so we
+        # don't leak in-flight upstream requests or "Task was destroyed / never retrieved" warnings.
+        try:
+            results = await asyncio.gather(*tasks)
+        except BaseException:
+            # BaseException (not Exception) on purpose: it also catches CancelledError, so if *we*
+            # are cancelled mid-gather we still tear down the children. Narrowing to Exception would
+            # silently re-leak the in-flight fetches on cancellation.
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
         blocks_data: list[bytes] = []
         block_errors = []
@@ -1808,7 +1891,19 @@ class SessionRecordingViewSet(
                 blocks_data.append(content)
 
         if block_errors:
-            raise exceptions.APIException("Failed to load recording block")
+            logger.error(
+                "fetch_blocks_failed",
+                recording_id=recording.session_id,
+                team_id=self.team.id,
+                failed_block_indices=block_errors,
+                blocks_requested=max_blob_key - min_blob_key + 1,
+                blocks_failed=len(block_errors),
+            )
+            # A failed block fetch here is a transient / recoverable failure (recording-api 5xx,
+            # or a network timeout / connection failure) — surface it as a retriable response rather
+            # than a blanket 500 that the player can never recover from.
+            BLOCK_FETCH_FAILURE_COUNTER.labels(reason="transient").inc()
+            raise SnapshotRequestFailedError("Failed to load recording block", failed_block_indices=block_errors)
 
         return blocks_data
 
