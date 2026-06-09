@@ -34,7 +34,6 @@ from products.batch_exports.backend.service import (
     start_file_download_batch_export,
 )
 
-SESSION = boto3.Session()
 FILE_DOWNLOAD_MAX_RANGE = dt.timedelta(weeks=1)
 LOGGER = structlog.get_logger(__name__)
 _FILE_DOWNLOAD_BATCH_EXPORTS_LOCK_KEY = int.from_bytes(
@@ -42,6 +41,18 @@ _FILE_DOWNLOAD_BATCH_EXPORTS_LOCK_KEY = int.from_bytes(
     b"FDBE",
     byteorder="big",
 )
+
+_session: boto3.Session | None = None
+
+
+def _get_session() -> boto3.Session:
+    # Built lazily once and reused (the object_storage.py / s3_batch_export pattern): constructing
+    # the session resolves AWS profile config, so at module scope it ran during Django startup and
+    # crashed boot on a dangling AWS_PROFILE. Reuse avoids re-resolving credentials on every call.
+    global _session
+    if _session is None:
+        _session = boto3.Session()
+    return _session
 
 
 class FileDownloadDestinationFileConfigSerializer(serializers.Serializer):
@@ -475,7 +486,7 @@ def _generate_s3_pre_signed_url(
         # Should never happen, our keys always end with a filename
         raise ValueError(f"Cannot derive filename from S3 key: {key!r}")
 
-    sts = SESSION.client("sts")
+    sts = _get_session().client("sts")
 
     for attempt in range(1, max_attempts + 1):
         # It may take a few moments for access to be granted, so we retry in a loop
