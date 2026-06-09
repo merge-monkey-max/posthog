@@ -76,6 +76,15 @@ fn attributes_to_map(attrs: &[KeyValue]) -> serde_json::Map<String, Value> {
 /// pass through since they don't match these prefixes.
 const NOISY_RESOURCE_PREFIXES: &[&str] = &["host.", "process.", "os.", "telemetry."];
 
+/// `$lib` stamped on every event synthesized from the OTel ingestion path. These
+/// events are built server-side and never pass through an SDK's `capture()`, so
+/// without this they arrive with no `$lib` and look anonymous to every downstream
+/// consumer (transformations, breakdowns, debugging). Names the ingestion transport
+/// (like `posthog-webhook` does), not the data domain — the `$ai_*` event name and
+/// `$ai_ingestion_source` already convey that. Browser SDKs report `web`/`js` and
+/// server SDKs `posthog-<lang>`; events ingested via the OTel endpoint report this.
+const OTEL_LIB_NAME: &str = "posthog-otel";
+
 fn filter_resource_attributes(attrs: &[KeyValue]) -> serde_json::Map<String, Value> {
     attrs
         .iter()
@@ -174,6 +183,22 @@ pub fn expand_into_events(
                     "$ai_ingestion_source".to_string(),
                     Value::String("otel".to_string()),
                 );
+
+                // $lib lets these events self-identify like SDK-captured ones. OTLP
+                // submissions don't carry $lib (OTel uses telemetry.sdk.* and the
+                // instrumentation scope, not PostHog's $lib), but if a submission ever
+                // sets it explicitly, preserve it and only fall back to OTEL_LIB_NAME.
+                // $lib_version likewise falls back to the instrumentation scope version.
+                properties
+                    .entry("$lib".to_string())
+                    .or_insert_with(|| Value::String(OTEL_LIB_NAME.to_string()));
+                if let Some(scope) = ss.scope.as_ref() {
+                    if !scope.version.is_empty() {
+                        properties
+                            .entry("$lib_version".to_string())
+                            .or_insert_with(|| Value::String(scope.version.clone()));
+                    }
+                }
 
                 if !span.name.is_empty() {
                     properties.insert(
@@ -336,11 +361,114 @@ mod tests {
         assert_eq!(props["$ai_trace_id"], "0102030405060708090a0b0c0d0e0f10");
         assert_eq!(props["$ai_span_id"], "0102030405060708");
         assert_eq!(props["$ai_ingestion_source"], "otel");
+        assert_eq!(props["$lib"], "posthog-otel");
+        // No instrumentation scope on this request, so no $lib_version.
+        assert!(!props.contains_key("$lib_version"));
         assert_eq!(props["service.name"], "test-svc");
         assert_eq!(props["$otel_span_name"], "chat gpt-4");
         assert_eq!(props["$otel_start_time_unix_nano"], "1704067200000000000");
         assert_eq!(props["$otel_end_time_unix_nano"], "1704067201500000000");
         assert!(event.timestamp.is_some());
+    }
+
+    #[rstest]
+    // No instrumentation scope at all -> $lib stamped, no $lib_version.
+    #[case::no_scope(None, None)]
+    // Scope present but version empty -> still no $lib_version.
+    #[case::empty_version(Some(""), None)]
+    // Scope with a version -> $lib_version taken from it.
+    #[case::with_version(Some("6.7.1"), Some("6.7.1"))]
+    fn test_lib_and_version_from_instrumentation_scope(
+        #[case] scope_version: Option<&str>,
+        #[case] expected_lib_version: Option<&str>,
+    ) {
+        use opentelemetry_proto::tonic::common::v1::InstrumentationScope;
+
+        let scope = scope_version.map(|v| InstrumentationScope {
+            name: "@posthog/ai".to_string(),
+            version: v.to_string(),
+            ..Default::default()
+        });
+
+        let request = ExportTraceServiceRequest {
+            resource_spans: vec![ResourceSpans {
+                resource: Some(Resource {
+                    attributes: vec![],
+                    dropped_attributes_count: 0,
+                }),
+                scope_spans: vec![ScopeSpans {
+                    scope,
+                    spans: vec![make_span(
+                        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+                        vec![1, 2, 3, 4, 5, 6, 7, 8],
+                        vec![],
+                        1_704_067_200_000_000_000,
+                        1_704_067_201_500_000_000,
+                        "chat gpt-4",
+                        vec![make_kv(
+                            "gen_ai.operation.name",
+                            any_value::Value::StringValue("chat".to_string()),
+                        )],
+                    )],
+                    schema_url: String::new(),
+                }],
+                schema_url: String::new(),
+            }],
+        };
+
+        let events = expand_into_events(&request, "user-1");
+        let props = events[0].properties.as_object().unwrap();
+        assert_eq!(props["$lib"], "posthog-otel");
+        match expected_lib_version {
+            Some(v) => assert_eq!(props["$lib_version"], v),
+            None => assert!(!props.contains_key("$lib_version")),
+        }
+    }
+
+    #[test]
+    fn test_explicit_lib_attributes_are_preserved_over_fallback() {
+        use opentelemetry_proto::tonic::common::v1::InstrumentationScope;
+
+        // A submission that explicitly carries $lib / $lib_version (as span attributes)
+        // should keep those values; the OTel fallback must not clobber them.
+        let request = ExportTraceServiceRequest {
+            resource_spans: vec![ResourceSpans {
+                resource: Some(Resource {
+                    attributes: vec![],
+                    dropped_attributes_count: 0,
+                }),
+                scope_spans: vec![ScopeSpans {
+                    scope: Some(InstrumentationScope {
+                        name: "@posthog/ai".to_string(),
+                        version: "6.7.1".to_string(),
+                        ..Default::default()
+                    }),
+                    spans: vec![make_span(
+                        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+                        vec![1, 2, 3, 4, 5, 6, 7, 8],
+                        vec![],
+                        1_704_067_200_000_000_000,
+                        1_704_067_201_500_000_000,
+                        "chat gpt-4",
+                        vec![
+                            make_kv(
+                                "gen_ai.operation.name",
+                                any_value::Value::StringValue("chat".to_string()),
+                            ),
+                            make_kv("$lib", any_value::Value::StringValue("posthog-python".to_string())),
+                            make_kv("$lib_version", any_value::Value::StringValue("3.1.0".to_string())),
+                        ],
+                    )],
+                    schema_url: String::new(),
+                }],
+                schema_url: String::new(),
+            }],
+        };
+
+        let events = expand_into_events(&request, "user-1");
+        let props = events[0].properties.as_object().unwrap();
+        assert_eq!(props["$lib"], "posthog-python");
+        assert_eq!(props["$lib_version"], "3.1.0");
     }
 
     #[test]
