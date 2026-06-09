@@ -1,13 +1,17 @@
+import datetime as dt
+
 from posthog.test.base import BaseTest
 
 from parameterized import parameterized
 
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.database.database import Database
+from posthog.hogql.database.database import Database, _build_warehouse_table_definition
 from posthog.hogql.database.models import TableNode
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_and_print_ast
+
+from posthog.temporal.data_imports.pipelines.pipeline.consts import PARTITION_KEY
 
 from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from products.data_tools.backend.models.join import DataWarehouseJoin
@@ -132,14 +136,19 @@ class TestLazyWarehouseBuild(BaseTest):
         [
             ("plain", "mytable", ["id", "name"]),
             ("dlt_columns_dropped", "mytable", ["id", "_dlt_id", "_dlt_load_id"]),
+            ("asymmetric_dlt_kept", "mytable", ["id", "_dlt_id"]),  # only one of the pair → NOT dropped
             ("ph_debug_dropped", "mytable", ["id", "_ph_debug"]),
+            ("partition_key_dropped", "mytable", ["id", PARTITION_KEY]),
+            ("properties_id_column", "mytable", ["id", "properties_id"]),  # synthetic `properties` still added
+            ("real_properties_column", "mytable", ["id", "properties"]),
             ("redefined_table_replaces_columns", "stripe_creditnote", ["id", "raw_only_id", "another"]),
         ]
     )
     def test_hogql_field_names_matches_built_fields(self, _name: str, table_name: str, column_names: list[str]) -> None:
-        # FK wiring checks hogql_field_names() instead of building the table; it must equal the field
-        # set hogql_definition() produces (redefinitions, dropped columns, merged defaults) or the FK
-        # shadow-guard diverges from the eager build.
+        # FK wiring checks hogql_field_names() instead of building the table; it must equal the field set
+        # the table exposes once BUILT — i.e. _build_warehouse_table_definition (hogql_definition plus the
+        # synthetic `properties` virtual table), not just hogql_definition() — or the FK shadow-guard
+        # diverges from the eager build.
         source = ExternalDataSource.objects.get(team=self.team, source_id="src")
         cred = DataWarehouseCredential.objects.get(team=self.team)
         table = DataWarehouseTable.objects.create(
@@ -151,8 +160,10 @@ class TestLazyWarehouseBuild(BaseTest):
             url_pattern=f"s3://bucket/{table_name}/*",
             columns={name: {"hogql": "StringDatabaseField", "clickhouse": "Nullable(String)"} for name in column_names},
         )
-        built = set(table.hogql_definition().fields)
-        assert table.hogql_field_names() == built, f"symmetric diff: {table.hogql_field_names() ^ built}"
+        modifiers = create_default_modifiers_for_team(self.team)
+        built, _ = _build_warehouse_table_definition(table, modifiers, now=dt.datetime(2026, 1, 1, tzinfo=dt.UTC))
+        built_names = set(built.fields)
+        assert table.hogql_field_names() == built_names, f"symmetric diff: {table.hogql_field_names() ^ built_names}"
 
     def _create_inferred_fk_tables(self) -> None:
         # `fk_table.dim_id` infers a forward FK `dim` on fk_table and a reverse FK `fk_tables` on dim.

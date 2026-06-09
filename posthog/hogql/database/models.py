@@ -265,8 +265,8 @@ class TableNode(BaseModel):
     def add_pending_field(self, field_name: str, field: FieldOrTable, *, override: bool) -> None:
         """Apply a field contributed by another table (e.g. a reverse FK from a table that references
         this one). If this node's table is already built, set it directly; otherwise defer it to build
-        time. Always go through this method — appending to ``_pending_fields`` directly after the table
-        is built would silently drop the field, since pending fields only run when the factory does.
+        time. Do not append to ``_pending_fields`` directly after the table is built — that would
+        silently drop the field (pending fields only run when the factory does); always go through here.
         """
         if self.table is not None:
             self._apply_field_to(self.table, field_name, field, override=override)

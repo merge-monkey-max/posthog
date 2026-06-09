@@ -45,10 +45,11 @@ def add_postgres_foreign_key_lazy_joins(
     `field_names_by_name` maps each warehouse table's name to the field names it will expose, so FK
     inference can resolve a target's columns without building it."""
     columns = warehouse_table.columns or {}
-    # The field names the built table will expose (after redefinitions / dropped columns). Checking
-    # against these — not raw columns — keeps FK wiring byte-identical to the eager build, which
-    # consulted the built table's fields, while still avoiding a build.
-    field_names = warehouse_table.hogql_field_names()
+    # The field names the built table will expose (after redefinitions / dropped columns / synthetic
+    # `properties`). Checking against these — not raw columns — keeps FK wiring byte-identical to the
+    # eager build, which consulted the built table's fields, while still avoiding a build. Reuse the
+    # caller's prebuilt map entry for this table when present rather than recomputing it.
+    field_names = (field_names_by_name or {}).get(source_name) or warehouse_table.hogql_field_names()
     foreign_keys = _get_foreign_keys_from_schemas(schemas)
 
     for foreign_key in foreign_keys:
