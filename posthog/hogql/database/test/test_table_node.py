@@ -136,6 +136,21 @@ class TestTableNodeStub:
         assert isinstance(built, Table)
         assert built.fields["reverse_fk"] is reverse  # contributed field survived the merge
 
+    def test_merge_with_override_applies_own_pending_to_adopted_table(self):
+        # A node carrying deferred fields that adopts an already-built table (override) must apply them
+        # to it now — get() only replays pending fields when it builds from a factory.
+        own = StringDatabaseField(name="own_fk")
+        stub = TableNode(name="t")
+        stub._table_factory = self._factory([])
+        stub.add_pending_field("own_fk", own, override=False)
+
+        incoming = _FakeTable(fields={"id": StringDatabaseField(name="id")})
+        stub.merge_with(TableNode(name="t", table=incoming), table_conflict_mode="override")
+
+        assert stub.table is incoming  # adopted the built table
+        assert incoming.fields["own_fk"] is own  # our deferred field applied to it
+        assert stub._pending_fields == []
+
     def test_get_without_table_or_factory_raises(self):
         with pytest.raises(ResolutionError):
             TableNode(name="t").get()

@@ -278,6 +278,9 @@ class TableNode(BaseModel):
         Evaluates and returns the table currently associated with this node, building it from the
         stub factory (and applying any pending fields) on first access. Raises `ResolutionError` if
         neither a table nor a factory is set.
+
+        Build-on-first-use mutates the node, so a lazily-built `Database` is single-threaded: don't
+        share one across concurrent queries (build it eagerly, or give each query its own `Database`).
         """
         if self.table is None and self._table_factory is not None:
             built = self._table_factory()
@@ -352,6 +355,13 @@ class TableNode(BaseModel):
                 self.table = other.table
                 self._table_factory = other._table_factory
             # "ignore": keep self's table/factory
+
+        # If we adopted an already-built table, our own deferred fields must be applied now — get()
+        # only replays pending fields when it builds from a factory, so a built table would drop them.
+        if self.table is not None and self._pending_fields:
+            for field_name, pending, override in self._pending_fields:
+                self._apply_field_to(self.table, field_name, pending, override=override)
+            self._pending_fields = []
 
         # Replay other's deferred fields through add_pending_field so they apply now if this node is
         # already built, or defer to its build otherwise. (Empty in the eager build.)
