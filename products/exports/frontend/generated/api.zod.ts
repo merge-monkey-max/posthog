@@ -9,24 +9,21 @@
  */
 import * as zod from 'zod'
 
-export const ExportsCreateBody = /* @__PURE__ */ zod
-    .object({
-        dashboard: zod.number().nullish(),
-        insight: zod.number().nullish(),
-        export_format: zod
-            .enum([
-                'image/png',
-                'application/pdf',
-                'text/csv',
-                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                'video/webm',
-                'video/mp4',
-                'image/gif',
-                'application/json',
-            ])
-            .describe(
-                '\* `image\/png` - image\/png\n\* `application\/pdf` - application\/pdf\n\* `text\/csv` - text\/csv\n\* `application\/vnd.openxmlformats-officedocument.spreadsheetml.sheet` - application\/vnd.openxmlformats-officedocument.spreadsheetml.sheet\n\* `video\/webm` - video\/webm\n\* `video\/mp4` - video\/mp4\n\* `image\/gif` - image\/gif\n\* `application\/json` - application\/json'
-            ),
-        export_context: zod.unknown().optional(),
-    })
-    .describe("Standard ExportedAsset serializer that doesn't return content.")
+/**
+ * Publish a pre-rendered PNG image and get back a durable signed URL that can be posted to Slack.
+ */
+export const chartImagesCreateBodyTitleDefault = ``
+
+export const ChartImagesCreateBody = /* @__PURE__ */ zod.object({
+    image_base64: zod
+        .string()
+        .describe('Base64-encoded PNG image bytes to publish. Must decode to a PNG no larger than 5 MiB.'),
+    title: zod
+        .string()
+        .default(chartImagesCreateBodyTitleDefault)
+        .describe('Optional title used to build a readable filename for the published image.'),
+    insight_short_id: zod
+        .string()
+        .nullish()
+        .describe('Optional short id of the insight this image visualizes, recorded for provenance.'),
+})
