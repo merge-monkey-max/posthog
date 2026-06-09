@@ -2,6 +2,7 @@ from typing import TYPE_CHECKING, Optional
 
 from django.contrib.auth.hashers import PBKDF2PasswordHasher
 from django.contrib.postgres.fields import ArrayField
+from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 from django.db.models import Q, QuerySet
 from django.utils import timezone
@@ -49,7 +50,7 @@ class PersonalAPIKey(ModelActivityMixin, models.Model):
     scoped_teams: ArrayField = ArrayField(models.IntegerField(), null=True)
     scoped_organizations: ArrayField = ArrayField(models.CharField(max_length=100), null=True)
 
-    # First-party gateway this key binds to; its slug is the $ai_gateway_slug
+    # Gateway this key binds to; its slug is the $ai_gateway_slug
     # attribution value. Null for ordinary keys.
     gateway = models.ForeignKey(
         "posthog.Gateway",
@@ -69,6 +70,14 @@ class PersonalAPIKey(ModelActivityMixin, models.Model):
         null=True,
         blank=True,
     )
+
+    class Meta:
+        indexes = [
+            # `scopes` is filtered with the array `@>` operator (scopes__contains) on
+            # the gateway-credential refresh and scope-based auth; GIN makes it an
+            # index scan instead of a seq scan.
+            GinIndex(fields=["scopes"], name="personalapikey_scopes_gin"),
+        ]
 
 
 def find_personal_api_key(token: str) -> tuple[PersonalAPIKey, str] | None:
