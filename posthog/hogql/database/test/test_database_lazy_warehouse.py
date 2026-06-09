@@ -128,6 +128,66 @@ class TestLazyWarehouseBuild(BaseTest):
         # table_0 (its bare + dotted node share one object, so 1-2 nodes), far fewer than all tables.
         assert 0 < after_one < N_TABLES, after_one
 
+    @parameterized.expand(
+        [
+            ("plain", "mytable", ["id", "name"]),
+            ("dlt_columns_dropped", "mytable", ["id", "_dlt_id", "_dlt_load_id"]),
+            ("ph_debug_dropped", "mytable", ["id", "_ph_debug"]),
+            ("redefined_table_replaces_columns", "stripe_creditnote", ["id", "raw_only_id", "another"]),
+        ]
+    )
+    def test_hogql_field_names_matches_built_fields(self, _name: str, table_name: str, column_names: list[str]) -> None:
+        # FK wiring checks hogql_field_names() instead of building the table; it must equal the field
+        # set hogql_definition() produces (redefinitions, dropped columns, merged defaults) or the FK
+        # shadow-guard diverges from the eager build.
+        source = ExternalDataSource.objects.get(team=self.team, source_id="src")
+        cred = DataWarehouseCredential.objects.get(team=self.team)
+        table = DataWarehouseTable.objects.create(
+            name=table_name,
+            format="Parquet",
+            team=self.team,
+            external_data_source=source,
+            credential=cred,
+            url_pattern=f"s3://bucket/{table_name}/*",
+            columns={name: {"hogql": "StringDatabaseField", "clickhouse": "Nullable(String)"} for name in column_names},
+        )
+        built = set(table.hogql_definition().fields)
+        assert table.hogql_field_names() == built, f"symmetric diff: {table.hogql_field_names() ^ built}"
+
+    def test_lazy_bare_name_fk_resolves_identically(self) -> None:
+        # Regression: Postgres FK joins are wired onto a table's dotted name, but a query may reference
+        # the table by its bare name. The bare and dotted nodes share one pending-fields list, so the
+        # forward FK (and the reverse FK on the target) must be visible from either name in lazy mode.
+        source = ExternalDataSource.objects.get(team=self.team, source_id="src")
+        cred = DataWarehouseCredential.objects.get(team=self.team)
+        DataWarehouseTable.objects.create(
+            name="fk_table",
+            format="Parquet",
+            team=self.team,
+            external_data_source=source,
+            credential=cred,
+            url_pattern="s3://bucket/fk_table/*",
+            columns={
+                "id": {"hogql": "StringDatabaseField", "clickhouse": "Nullable(String)", "schema_valid": True},
+                "dim_id": {"hogql": "StringDatabaseField", "clickhouse": "Nullable(String)", "schema_valid": True},
+            },
+        )
+        DataWarehouseTable.objects.create(
+            name="dim",
+            format="Parquet",
+            team=self.team,
+            external_data_source=source,
+            credential=cred,
+            url_pattern="s3://bucket/dim/*",
+            columns=COLUMNS,
+        )
+        # `dim_id` infers a forward FK `dim` on fk_table and a reverse FK `fk_tables` on dim; query each
+        # via its bare name.
+        for query in ("SELECT dim.id FROM fk_table", "SELECT fk_tables.id FROM dim"):
+            eager = self._sql(self._build(lazy=False), query)
+            lazy = self._sql(self._build(lazy=True), query)
+            assert lazy == eager, f"lazy != eager for {query!r}\nlazy:  {lazy}\neager: {eager}"
+
     def _view_node(self, db: Database) -> TableNode:
         node = db.tables.children["my_view"]
         assert node._table_factory is not None  # registered as a deferred stub, not an eager build

@@ -411,6 +411,7 @@ class TableNode(BaseModel):
         table: Optional["FieldOrTable"] = None,
         *,
         factory: Optional[Callable[[], "FieldOrTable"]] = None,
+        pending_fields: Optional[list[tuple[str, "FieldOrTable", bool]]] = None,
     ) -> "TableNode":
         assert len(chain) > 0
 
@@ -427,6 +428,12 @@ class TableNode(BaseModel):
             current._table_factory = factory
         else:
             current.table = table
+
+        # Adopt a caller-supplied pending-fields list so the leaf can share one list with another node
+        # that materializes the same object (e.g. a warehouse table's bare-name node) — FK joins wired
+        # onto either name then apply no matter which name a query builds first.
+        if pending_fields is not None:
+            current._pending_fields = pending_fields
 
         return start
 

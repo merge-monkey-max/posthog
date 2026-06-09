@@ -41,12 +41,17 @@ def add_postgres_foreign_key_lazy_joins(
     *nodes* by name (via add_pending_field). Works from the source's name and column metadata, so it can
     run before the source (a deferred stub) is built and never forces it to build."""
     columns = warehouse_table.columns or {}
+    # The field names the built table will expose (after redefinitions / dropped columns). Checking
+    # against these — not raw columns — keeps FK wiring byte-identical to the eager build, which
+    # consulted the built table's fields, while still avoiding a build.
+    field_names = warehouse_table.hogql_field_names()
     foreign_keys = _get_foreign_keys_from_schemas(schemas)
 
     for foreign_key in foreign_keys:
         _add_foreign_key_lazy_join(
             source_name=source_name,
             warehouse_table=warehouse_table,
+            field_names=field_names,
             database=database,
             column=foreign_key.column,
             target_table=foreign_key.target_table,
@@ -65,7 +70,7 @@ def add_postgres_foreign_key_lazy_joins(
             continue
 
         field_name = column_name[:-3]
-        if field_name in columns:
+        if field_name in field_names:
             continue
 
         inferred_foreign_key = _find_inferred_foreign_key(
@@ -82,6 +87,7 @@ def add_postgres_foreign_key_lazy_joins(
         _add_foreign_key_lazy_join(
             source_name=source_name,
             warehouse_table=warehouse_table,
+            field_names=field_names,
             database=database,
             column=inferred_foreign_key.column,
             target_table=inferred_foreign_key.target_table,
@@ -127,6 +133,7 @@ def _add_foreign_key_lazy_join(
     *,
     source_name: str,
     warehouse_table: DataWarehouseTable,
+    field_names: set[str],
     database: DatabaseTableLookup,
     column: str,
     target_table: str,
@@ -146,9 +153,10 @@ def _add_foreign_key_lazy_join(
         return
 
     field_name = column[:-3] if column.endswith("_id") and len(column) > 3 else column
-    # A column already named `field_name` (e.g. `user` alongside `user_id`) owns that field; don't
-    # shadow it with a FK join. Checked against column metadata so this runs without building the table.
-    if field_name in (warehouse_table.columns or {}):
+    # A field already named `field_name` (e.g. `user` alongside `user_id`) owns that name; don't shadow
+    # it with a FK join, and don't emit the matching reverse join either. Checked against the built
+    # field set (which may redefine/drop columns) so this matches the eager build without forcing one.
+    if field_name in field_names:
         return
 
     source_table_name = source_name

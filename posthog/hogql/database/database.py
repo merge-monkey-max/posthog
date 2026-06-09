@@ -1407,11 +1407,16 @@ class Database(BaseModel):
 
                         # Register the table as a deferred stub: the bare-name node and the (index-0)
                         # dotted node share one factory, so they materialize one object on first access.
+                        # They must also share one pending-fields list — FK joins are wired onto the
+                        # dotted name, but a query may build the object via either name, and pending
+                        # fields only apply to the node that triggers the build.
+                        shared_pending_fields: list[tuple[str, FieldOrTable, bool]] | None = None
                         if table.external_data_source:
                             if not database._is_direct_query():
                                 bare_node = TableNode(name=table.name)
                                 bare_node._table_factory = table_factory
                                 warehouse_tables.add_child(bare_node)
+                                shared_pending_fields = bare_node._pending_fields
                         else:
                             self_managed_node = TableNode(name=table.name)
                             self_managed_node._table_factory = table_factory
@@ -1438,9 +1443,14 @@ class Database(BaseModel):
                                 )
                                 # For a chain of type a.b.c, we want to create a nested table node
                                 # where a is the parent, b is the child of a, and c is the child of b
-                                # where a.b.c will contain the table
+                                # where a.b.c will contain the table. The index-0 leaf shares the bare
+                                # node's pending-fields list so FK joins land on both names.
                                 warehouse_tables.add_child(
-                                    TableNode.create_nested_for_chain(table_chain, factory=key_factory),
+                                    TableNode.create_nested_for_chain(
+                                        table_chain,
+                                        factory=key_factory,
+                                        pending_fields=shared_pending_fields if index == 0 else None,
+                                    ),
                                     table_conflict_mode=table_conflict_mode,
                                 )
 
