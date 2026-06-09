@@ -11,7 +11,10 @@ import {
     AnyResponseType,
     DataTableNode,
     LLMTrace,
+    LLMTraceEvent,
     NodeKind,
+    SessionMessagesQuery,
+    SessionMessagesQueryResponse,
     TraceQuery,
     TracesQueryResponse,
 } from '~/queries/schema/schema-general'
@@ -29,13 +32,6 @@ export interface TraceSummary {
     loading: boolean
     error: string | null
 }
-
-// Eager-load the first N traces on mount; later turns render a "Show conversation"
-// button. Picking first N and not first and last N, because cross-trace dedup walks
-// chronologically and accumulates `seenSignatures`; any gap in loaded turns would
-// let the later turns' running history show as "new" content.
-// Most sessions have less than 10 turns, a proper fix later is a bulk query.
-const AUTO_LOAD_LIMIT = 10
 
 export interface SessionDataLogicProps {
     sessionId: string
@@ -85,9 +81,9 @@ export const aiObservabilitySessionDataLogic = kea<aiObservabilitySessionDataLog
         // bubbles render as soon as the full trace is fetched, regardless of steps state.
         toggleSteps: (traceId: string) => ({ traceId }),
         toggleGenerationExpanded: (generationId: string) => ({ generationId }),
-        loadFullTrace: (traceId: string) => ({ traceId }),
-        loadFullTraceSuccess: (traceId: string, trace: LLMTrace) => ({ traceId, trace }),
-        loadFullTraceFailure: (traceId: string) => ({ traceId }),
+        loadAllSessionEvents: true,
+        loadAllSessionEventsSuccess: (tracesWithEvents: LLMTrace[]) => ({ tracesWithEvents }),
+        loadAllSessionEventsFailure: (error: string) => ({ error }),
         loadCachedSummaries: (traceIds: string[]) => ({ traceIds }),
         loadCachedSummariesSuccess: (summaries: Array<{ trace_id: string; title: string }>) => ({ summaries }),
         summarizeAllTraces: true,
@@ -129,26 +125,44 @@ export const aiObservabilitySessionDataLogic = kea<aiObservabilitySessionDataLog
         fullTraces: [
             {} as Record<string, LLMTrace>,
             {
-                loadFullTraceSuccess: (state, { traceId, trace }) => ({
-                    ...state,
-                    [traceId]: trace,
-                }),
+                loadAllSessionEventsSuccess: (state, { tracesWithEvents }) => {
+                    const next = { ...state }
+                    for (const trace of tracesWithEvents) {
+                        next[trace.id] = trace
+                    }
+                    return next
+                },
             },
         ],
-        loadingFullTraces: [
+        // Tracks which trace IDs were actually fetched. `fullTraces[id]` can
+        // hold an entry with `events: []` without having been loaded, so it
+        // can't double as the "loaded?" check.
+        loadedTraceIds: [
             new Set<string>() as Set<string>,
             {
-                loadFullTrace: (state, { traceId }) => new Set(state).add(traceId),
-                loadFullTraceSuccess: (state, { traceId }) => {
-                    const newSet = new Set(state)
-                    newSet.delete(traceId)
-                    return newSet
+                loadAllSessionEventsSuccess: (state, { tracesWithEvents }) => {
+                    const next = new Set(state)
+                    for (const trace of tracesWithEvents) {
+                        next.add(trace.id)
+                    }
+                    return next
                 },
-                loadFullTraceFailure: (state, { traceId }) => {
-                    const newSet = new Set(state)
-                    newSet.delete(traceId)
-                    return newSet
-                },
+            },
+        ],
+        bulkLoading: [
+            false,
+            {
+                loadAllSessionEvents: () => true,
+                loadAllSessionEventsSuccess: () => false,
+                loadAllSessionEventsFailure: () => false,
+            },
+        ],
+        bulkLoadError: [
+            null as string | null,
+            {
+                loadAllSessionEvents: () => null,
+                loadAllSessionEventsSuccess: () => null,
+                loadAllSessionEventsFailure: (_, { error }) => error,
             },
         ],
         traceSummaries: [
@@ -204,123 +218,122 @@ export const aiObservabilitySessionDataLogic = kea<aiObservabilitySessionDataLog
         ],
     }),
 
-    listeners(({ actions, values }) => {
-        // Closure-scoped in-flight lock for `loadFullTrace`. Mirrors the pattern used
-        // by sibling lazy loaders in this product (llmPersonsLazyLoaderLogic,
-        // llmSentimentLazyLoaderLogic, traceReviewsLazyLoaderLogic, etc.). We can't
-        // rely on `values.loadingFullTraces` for this guard because kea reducers run
-        // synchronously *before* listeners — so the reducer has already added this
-        // traceId by the time the listener checks. The closure-scoped Set lets the
-        // listener distinguish "this dispatch's reducer just added the id" from
-        // "a prior dispatch is still mid-flight".
-        const inFlightTraceFetches = new Set<string>()
-
-        return {
-            loadCachedSummaries: async ({ traceIds }) => {
-                if (traceIds.length === 0) {
-                    return
+    listeners(({ actions, values, props }) => ({
+        loadCachedSummaries: async ({ traceIds }) => {
+            if (traceIds.length === 0) {
+                return
+            }
+            if (!values.dataProcessingAccepted) {
+                return
+            }
+            const teamId = values.currentTeamId
+            if (!teamId) {
+                return
+            }
+            try {
+                const data = await llmAnalyticsSummarizationBatchCheckCreate(String(teamId), {
+                    trace_ids: traceIds,
+                    mode: 'minimal',
+                })
+                if (data.summaries && data.summaries.length > 0) {
+                    actions.loadCachedSummariesSuccess(data.summaries)
                 }
-
-                if (!values.dataProcessingAccepted) {
-                    return
-                }
-
-                const teamId = values.currentTeamId
-                if (!teamId) {
-                    return
-                }
-
-                try {
-                    const data = await llmAnalyticsSummarizationBatchCheckCreate(String(teamId), {
-                        trace_ids: traceIds,
-                        mode: 'minimal',
-                    })
-
-                    if (data.summaries && data.summaries.length > 0) {
-                        actions.loadCachedSummariesSuccess(data.summaries)
+            } catch {
+                // Silently fail - this is just a cache optimization
+            }
+        },
+        loadAllSessionEvents: async () => {
+            const sessionId = props.sessionId
+            if (!sessionId || values.traces.length === 0) {
+                actions.loadAllSessionEventsSuccess([])
+                return
+            }
+            const query: SessionMessagesQuery = {
+                kind: NodeKind.SessionMessagesQuery,
+                sessionId,
+            }
+            try {
+                const response = (await api.query(query)) as SessionMessagesQueryResponse
+                const grouped: Record<string, LLMTraceEvent[]> = {}
+                for (const event of response.results ?? []) {
+                    const traceId = event.properties?.$ai_trace_id
+                    if (typeof traceId !== 'string') {
+                        continue
                     }
-                } catch {
-                    // Silently fail - this is just a cache optimization
+                    if (!grouped[traceId]) {
+                        grouped[traceId] = []
+                    }
+                    grouped[traceId].push(event)
                 }
-            },
-            loadFullTrace: async ({ traceId }) => {
-                if (values.fullTraces[traceId] || inFlightTraceFetches.has(traceId)) {
-                    return
+                const tracesWithEvents = values.traces.map((trace) => ({
+                    ...trace,
+                    events: grouped[trace.id] ?? [],
+                }))
+                actions.loadAllSessionEventsSuccess(tracesWithEvents)
+                // Pagination during the awaits above grew `values.traces` beyond
+                // our snapshot. The `traces` subscription won't refire (reference
+                // unchanged since pagination), so re-trigger here.
+                if (values.traces.some((t: LLMTrace) => !values.loadedTraceIds.has(t.id))) {
+                    actions.loadAllSessionEvents()
                 }
-                inFlightTraceFetches.add(traceId)
-                const traceQuery: TraceQuery = {
-                    kind: NodeKind.TraceQuery,
-                    traceId,
-                }
-                try {
-                    const response = await api.query(traceQuery)
-                    if (response.results && response.results[0]) {
-                        actions.loadFullTraceSuccess(traceId, response.results[0])
+            } catch (error) {
+                const message = error instanceof Error ? error.message : 'Unknown error'
+                console.error('Error loading bulk session events:', error)
+                actions.loadAllSessionEventsFailure(message)
+            }
+        },
+        summarizeAllTraces: async () => {
+            if (!values.dataProcessingAccepted) {
+                return
+            }
+            const hasSummaries = Object.keys(values.traceSummaries).length > 0
+            for (const trace of values.traces) {
+                actions.summarizeTrace(trace.id, hasSummaries)
+            }
+        },
+        summarizeTrace: async ({ traceId, forceRefresh }) => {
+            const teamId = values.currentTeamId
+            if (!teamId) {
+                actions.summarizeTraceFailure(traceId, 'Team ID not available')
+                return
+            }
+            try {
+                // `loadAllSessionEvents` normally pre-populates `fullTraces`,
+                // and bulk-loaded events work identically as input to
+                // `restoreTree` (which walks parent links via
+                // `properties.$ai_parent_id`). The per-trace `TraceQuery`
+                // below only runs as a fallback when the bulk load failed
+                // or didn't include this trace.
+                let fullTrace: LLMTrace | undefined = values.fullTraces[traceId]
+                if (!fullTrace) {
+                    const traceQuery: TraceQuery = {
+                        kind: NodeKind.TraceQuery,
+                        traceId,
+                    }
+                    const traceResponse = await api.query(traceQuery)
+                    if (traceResponse.results && traceResponse.results[0]) {
+                        fullTrace = traceResponse.results[0]
                     } else {
-                        actions.loadFullTraceFailure(traceId)
+                        throw new Error('Failed to load full trace')
                     }
-                } catch (error) {
-                    console.error('Error loading full trace:', error)
-                    actions.loadFullTraceFailure(traceId)
-                } finally {
-                    inFlightTraceFetches.delete(traceId)
                 }
-            },
-            summarizeAllTraces: async () => {
-                if (!values.dataProcessingAccepted) {
-                    return
-                }
-
-                const hasSummaries = Object.keys(values.traceSummaries).length > 0
-                const traces = values.traces
-                for (const trace of traces) {
-                    actions.summarizeTrace(trace.id, hasSummaries)
-                }
-            },
-            summarizeTrace: async ({ traceId, forceRefresh }) => {
-                const teamId = values.currentTeamId
-                if (!teamId) {
-                    actions.summarizeTraceFailure(traceId, 'Team ID not available')
-                    return
-                }
-
-                try {
-                    // First fetch the full trace with all events (session query only has direct children)
-                    let fullTrace: LLMTrace | undefined = values.fullTraces[traceId]
-                    if (!fullTrace) {
-                        const traceQuery: TraceQuery = {
-                            kind: NodeKind.TraceQuery,
-                            traceId,
-                        }
-                        const traceResponse = await api.query(traceQuery)
-                        if (traceResponse.results && traceResponse.results[0]) {
-                            fullTrace = traceResponse.results[0]
-                        } else {
-                            throw new Error('Failed to load full trace')
-                        }
-                    }
-
-                    // Build the hierarchy tree from full trace events
-                    const hierarchy = restoreTree(fullTrace.events || [], traceId)
-
-                    // nosemgrep: prefer-codegen-api
-                    const data = await api.create(`api/environments/${teamId}/llm_analytics/summarization/`, {
-                        summarize_type: 'trace',
-                        mode: 'minimal',
-                        force_refresh: forceRefresh,
-                        data: {
-                            trace: fullTrace,
-                            hierarchy,
-                        },
-                    })
-
-                    actions.summarizeTraceSuccess(traceId, data.summary?.title || 'Untitled trace')
-                } catch (error) {
-                    actions.summarizeTraceFailure(traceId, error instanceof Error ? error.message : 'Unknown error')
-                }
-            },
-        }
-    }),
+                const hierarchy = restoreTree(fullTrace.events || [], traceId)
+                // nosemgrep: prefer-codegen-api
+                const data = await api.create(`api/environments/${teamId}/llm_analytics/summarization/`, {
+                    summarize_type: 'trace',
+                    mode: 'minimal',
+                    force_refresh: forceRefresh,
+                    data: {
+                        trace: fullTrace,
+                        hierarchy,
+                    },
+                })
+                actions.summarizeTraceSuccess(traceId, data.summary?.title || 'Untitled trace')
+            } catch (error) {
+                actions.summarizeTraceFailure(traceId, error instanceof Error ? error.message : 'Unknown error')
+            }
+        },
+    })),
 
     subscriptions(({ actions, values }) => ({
         traces: (traces: LLMTrace[]) => {
@@ -331,10 +344,10 @@ export const aiObservabilitySessionDataLogic = kea<aiObservabilitySessionDataLog
             if (Object.keys(values.traceSummaries).length === 0) {
                 actions.loadCachedSummaries(traces.map((t) => t.id))
             }
-            for (const trace of traces.slice(0, AUTO_LOAD_LIMIT)) {
-                if (!values.fullTraces[trace.id] && !values.loadingFullTraces.has(trace.id)) {
-                    actions.loadFullTrace(trace.id)
-                }
+            // Fire bulk fetch on initial mount and on pagination
+            const hasUnloadedTrace = traces.some((t) => !values.loadedTraceIds.has(t.id))
+            if (!values.bulkLoading && hasUnloadedTrace) {
+                actions.loadAllSessionEvents()
             }
         },
     })),
