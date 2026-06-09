@@ -2890,6 +2890,8 @@ export namespace Schemas {
 
     export interface LifecycleFilter {
       showLegend?: boolean | null;
+      /** Show per-band percentages on each segment label. On its own it renders a bare percentage (e.g. `42%`); combined with `showValuesOnSeries` it renders `580 (42%)`. */
+      showPercentagesOnSeries?: boolean | null;
       showValuesOnSeries?: boolean | null;
       stacked?: boolean | null;
       toggledLifecycles?: LifecycleToggle[] | null;

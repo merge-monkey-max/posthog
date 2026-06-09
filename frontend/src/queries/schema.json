@@ -24249,6 +24249,10 @@
                     "default": false,
                     "type": "boolean"
                 },
+                "showPercentagesOnSeries": {
+                    "description": "Show per-band percentages on each segment label. On its own it renders a bare percentage (e.g. `42%`); combined with `showValuesOnSeries` it renders `580 (42%)`.",
+                    "type": "boolean"
+                },
                 "showValuesOnSeries": {
                     "type": "boolean"
                 },

@@ -7754,6 +7754,14 @@ class LifecycleFilter(BaseModel):
         extra="forbid",
     )
     showLegend: bool | None = False
+    showPercentagesOnSeries: bool | None = Field(
+        default=None,
+        description=(
+            "Show per-band percentages on each segment label. On its own it renders a"
+            " bare percentage (e.g. `42%`); combined with `showValuesOnSeries` it"
+            " renders `580 (42%)`."
+        ),
+    )
     showValuesOnSeries: bool | None = None
     stacked: bool | None = True
     toggledLifecycles: list[LifecycleToggle] | None = None

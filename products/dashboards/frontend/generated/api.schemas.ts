@@ -2864,6 +2864,8 @@ export const LifecycleToggleApi = {
 
 export interface LifecycleFilterApi {
     showLegend?: boolean | null
+    /** Show per-band percentages on each segment label. On its own it renders a bare percentage (e.g. `42%`); combined with `showValuesOnSeries` it renders `580 (42%)`. */
+    showPercentagesOnSeries?: boolean | null
     showValuesOnSeries?: boolean | null
     stacked?: boolean | null
     toggledLifecycles?: LifecycleToggleApi[] | null
