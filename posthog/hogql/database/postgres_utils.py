@@ -174,14 +174,15 @@ def _add_foreign_key_lazy_join(
     reverse_field_name = _reverse_foreign_key_field_name(source_table_name, target_table_name)
     # Attach the reverse FK to the target's node rather than mutating the target table directly: if the
     # target is an unbuilt stub the field is applied when it builds, and if it's already built it's set
-    # now. override=False preserves "don't clobber an existing field". The source is referenced by name
-    # so resolving the join never forces the source's build.
+    # now. override=False preserves "don't clobber an existing field". join_table is the source table
+    # object (always built while its own FKs are being wired), which the type-coercion/pushdown
+    # transforms read directly via `lazy_join.join_table`.
     database.get_table_node(target_table_name).add_pending_field(
         reverse_field_name,
         LazyJoin(
             from_field=to_field,
             to_field=from_field,
-            join_table=source_table_name,
+            join_table=hogql_table,
             join_function=_foreign_key_join_function(to_field, from_field),
         ),
         override=False,
