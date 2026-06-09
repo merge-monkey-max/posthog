@@ -6,6 +6,7 @@ import structlog
 import temporalio
 from pydantic import BaseModel, Field, model_validator
 
+from posthog.sync import database_sync_to_async
 from posthog.temporal.common.scoped import scoped_temporal
 
 from products.signals.backend.models import SignalReportArtefact
@@ -122,7 +123,9 @@ async def report_safety_judge_activity(input: SafetyJudgeInput) -> SafetyJudgeOu
             signals=input.signals,
         )
 
-        await SignalReportArtefact.objects.acreate(
+        # Append-only: each safety assessment is a point-in-time entry in the report log. The
+        # report's current safety status is the latest safety_judgment row.
+        await database_sync_to_async(SignalReportArtefact.append_status, thread_sensitive=False)(
             team_id=input.team_id,
             report_id=input.report_id,
             type=SignalReportArtefact.ArtefactType.SAFETY_JUDGMENT,

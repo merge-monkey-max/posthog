@@ -68,6 +68,35 @@ export const SignalsReportsStateCreateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Append a work-log entry (code reference, code diff, line reference, pushed branch, task run, or note) to a report. Log artefacts accumulate — each call adds a new entry. Only log artefact types are accepted; status / pipeline-owned types are rejected.
+ * @summary Append a log artefact to a report
+ */
+export const SignalsReportArtefactsCreateBody = /* @__PURE__ */ zod
+    .object({
+        artefact_type: zod
+            .string()
+            .describe(
+                'The log artefact type. One of: code_diff, code_reference, line_reference, note, pushed_branch, task_run.'
+            ),
+        content: zod
+            .unknown()
+            .describe('The artefact payload as a JSON object or array; shape depends on artefact_type.'),
+    })
+    .describe(
+        'Body for appending a log artefact (a work-log entry) to a report.\n\nLog artefacts accumulate — each create adds a new entry. The `content` shape depends on\n`artefact_type` (see `products\/signals\/backend\/artefact_schemas.py`); it is stored as-is.'
+    )
+
+/**
+ * Replace the content of an existing log artefact, addressed by id. Only log types are editable.
+ * @summary Replace a log artefact's content
+ */
+export const SignalsReportArtefactsPartialUpdateBody = /* @__PURE__ */ zod
+    .object({
+        content: zod.unknown().optional().describe('The new artefact payload as a JSON object or array.'),
+    })
+    .describe('Body for replacing the content of an existing log artefact (addressed by id).')
+
+/**
  * Tune one scout: change its schedule (`run_interval_minutes`), `enabled`, or `emit` (dry-run) posture. `skill_name` is fixed. Enabling records `enabled_by` and is activity-logged since it drives spend.
  * @summary Update a scout config
  */

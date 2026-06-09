@@ -29,7 +29,7 @@ import structlog
 from asgiref.sync import async_to_sync
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_view
 from rest_framework import exceptions, mixins, serializers, status, viewsets
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.decorators import action
@@ -41,10 +41,11 @@ from rest_framework.views import APIView
 from temporalio.common import RetryPolicy, WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
+from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import InternalAPIAuthentication, OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication
 from posthog.models import Team, User
-from posthog.models.integration import Integration
+from posthog.models.integration import GitHubIntegration, Integration
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.permissions import APIScopePermission
 from posthog.temporal.common.client import sync_connect
@@ -70,7 +71,11 @@ from products.signals.backend.report_generation.resolve_reviewers import (
     resolve_org_github_login_to_users,
 )
 from products.signals.backend.serializers import (
+    PushedBranchDiffResponseSerializer,
+    SignalReportArtefactLogCreateSerializer,
+    SignalReportArtefactLogUpdateSerializer,
     SignalReportArtefactSerializer,
+    SignalReportArtefactWriteResponseSerializer,
     SignalReportArtefactWriteSerializer,
     SignalReportSerializer,
     SignalReportTaskSerializer,
@@ -961,19 +966,31 @@ class SignalReportArtefactViewSet(
     TeamAndOrgViewSetMixin,
     mixins.ListModelMixin,
     mixins.RetrieveModelMixin,
+    mixins.CreateModelMixin,
     mixins.UpdateModelMixin,
+    mixins.DestroyModelMixin,
     viewsets.GenericViewSet,
 ):
-    """Artefacts attached to a signal report. PUT replaces the content of a
-    `suggested_reviewers` artefact; other types return 400."""
+    """Artefacts attached to a signal report.
+
+    Two write surfaces, both gated by the `task:write` scope (already held by the agent tokens):
+
+    - PUT edits a report's suggested reviewers: it appends a new `suggested_reviewers` status
+      artefact (latest-wins, so the new row becomes current) with bespoke reviewer enrichment,
+      merging commits/names forward from the current reviewers. Other types return 400.
+    - POST / PATCH / DELETE manage *log* artefacts — the appendable work-log entries
+      (`code_reference`, `code_diff`, `line_reference`, `pushed_branch`, `task_run`, `note`).
+      Only log types are accepted; status / pipeline-owned types return 400. Team scoping is
+      enforced by `safely_get_queryset`, so an artefact id from another team / a deleted report
+      404s.
+    """
 
     serializer_class = SignalReportArtefactSerializer
     authentication_classes = [SessionAuthentication, PersonalAPIKeyAuthentication, OAuthAccessTokenAuthentication]
     permission_classes = [IsAuthenticated, APIScopePermission]
     scope_object = "task"
     queryset = SignalReportArtefact.objects.all().order_by("-created_at")
-    # No POST / PATCH / DELETE
-    http_method_names = ["get", "put", "head", "options"]
+    http_method_names = ["get", "post", "put", "patch", "delete", "head", "options"]
 
     def safely_get_queryset(self, queryset):
         # Mirror SignalReportViewSet: a deleted parent report is unreachable, so
@@ -1061,9 +1078,18 @@ class SignalReportArtefactViewSet(
             github_name = entry.get("github_name") if explicit_name else None
             resolved_entries.append((login_lc, github_name, explicit_name))
 
-        # Preserve relevant_commits for entries that survive the replace, keyed by login.
+        # Merge commits/names forward from the *current* reviewers (the latest status row), not
+        # necessarily the addressed one — `suggested_reviewers` is append-only and latest-wins.
+        current = (
+            SignalReportArtefact.objects.filter(
+                report_id=artefact.report_id,
+                type=SignalReportArtefact.ArtefactType.SUGGESTED_REVIEWERS,
+            )
+            .order_by("-created_at")
+            .first()
+        )
         try:
-            prior_content = json.loads(artefact.content)
+            prior_content = json.loads((current or artefact).content)
         except (json.JSONDecodeError, ValueError):
             prior_content = []
         prior_commits_by_login: dict[str, list] = {}
@@ -1100,19 +1126,207 @@ class SignalReportArtefactViewSet(
                 }
             )
 
-        artefact.content = json.dumps(new_content)
-        artefact.save(update_fields=["content"])
+        # Append a new status row rather than mutating in place: a human reviewer edit becomes a
+        # point-in-time entry in the work log, and latest-wins keeps it current.
+        new_artefact = SignalReportArtefact.append_status(
+            team_id=self.team.id,
+            report_id=str(artefact.report_id),
+            type=SignalReportArtefact.ArtefactType.SUGGESTED_REVIEWERS,
+            content=json.dumps(new_content),
+        )
 
         # Return the read-shape (enriched) so the client sees the canonical result.
         login_map = resolve_org_github_login_to_users(self.team.id, list(seen)) if seen else {}
         read_serializer = SignalReportArtefactSerializer(
-            artefact,
+            new_artefact,
             context={
                 **self.get_serializer_context(),
                 "signals_github_login_to_user_map": login_map,
             },
         )
         return Response(read_serializer.data)
+
+    @staticmethod
+    def _write_response_data(artefact: SignalReportArtefact) -> dict:
+        """Build the create/update response payload, parsing stored JSON content for the echo."""
+        try:
+            parsed_content: dict | list = json.loads(artefact.content)
+        except (json.JSONDecodeError, ValueError):
+            parsed_content = {}
+        return SignalReportArtefactWriteResponseSerializer(
+            {
+                "id": artefact.id,
+                "type": artefact.type,
+                "content": parsed_content,
+                "created_at": artefact.created_at,
+                "updated_at": artefact.updated_at,
+            }
+        ).data
+
+    @validated_request(
+        request_serializer=SignalReportArtefactLogCreateSerializer,
+        responses={
+            201: OpenApiResponse(
+                response=SignalReportArtefactWriteResponseSerializer, description="Log artefact created."
+            ),
+            400: OpenApiResponse(description="Unknown or non-log artefact type, or malformed content."),
+            404: OpenApiResponse(description="Report not found for this project."),
+        },
+        summary="Append a log artefact to a report",
+        description=(
+            "Append a work-log entry (code reference, code diff, line reference, pushed branch, "
+            "task run, or note) to a report. Log artefacts accumulate — each call adds a new entry. "
+            "Only log artefact types are accepted; status / pipeline-owned types are rejected."
+        ),
+        operation_id="signals_report_artefacts_create",
+    )
+    def create(self, request: ValidatedRequest, *args, **kwargs) -> Response:
+        report_id = self.parents_query_dict["report_id"]
+        # A deleted / foreign report is unreachable — don't let a known report_id attach
+        # artefacts to it. Mirrors the team-scoped filter in `safely_get_queryset`.
+        report_exists = (
+            SignalReport.objects.filter(id=report_id, team=self.team)
+            .exclude(status=SignalReport.Status.DELETED)
+            .exists()
+        )
+        if not report_exists:
+            raise NotFound()
+        artefact_type = request.validated_data["artefact_type"]
+        if artefact_type not in SignalReportArtefact.LOG_ARTEFACT_TYPES:
+            return Response(
+                {
+                    "error": (
+                        f"Only log artefact types may be created via this endpoint. Got '{artefact_type}'. "
+                        f"Allowed: {', '.join(sorted(SignalReportArtefact.LOG_ARTEFACT_TYPES))}."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        artefact = SignalReportArtefact.add_log(
+            team_id=self.team.id,
+            report_id=report_id,
+            type=artefact_type,
+            content=json.dumps(request.validated_data["content"]),
+        )
+        return Response(self._write_response_data(artefact), status=status.HTTP_201_CREATED)
+
+    @validated_request(
+        request_serializer=SignalReportArtefactLogUpdateSerializer,
+        responses={
+            200: OpenApiResponse(
+                response=SignalReportArtefactWriteResponseSerializer, description="Log artefact updated."
+            ),
+            400: OpenApiResponse(description="Artefact is not a log type, or malformed content."),
+            404: OpenApiResponse(description="Artefact not found for this report / project."),
+        },
+        summary="Replace a log artefact's content",
+        description="Replace the content of an existing log artefact, addressed by id. Only log types are editable.",
+        operation_id="signals_report_artefacts_partial_update",
+    )
+    def partial_update(self, request: ValidatedRequest, *args, **kwargs) -> Response:
+        artefact = cast(SignalReportArtefact, self.get_object())
+        if artefact.type not in SignalReportArtefact.LOG_ARTEFACT_TYPES:
+            return Response(
+                {
+                    "error": f"Only log artefacts may be edited via this endpoint. This artefact has type '{artefact.type}'."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        artefact.update_content(json.dumps(request.validated_data["content"]))
+        return Response(self._write_response_data(artefact))
+
+    @extend_schema(
+        responses={
+            204: OpenApiResponse(description="Log artefact deleted."),
+            400: OpenApiResponse(description="Artefact is not a log type."),
+            404: OpenApiResponse(description="Artefact not found for this report / project."),
+        },
+        summary="Delete a log artefact",
+        description="Delete a log artefact, addressed by id. Only log types are deletable.",
+        operation_id="signals_report_artefacts_destroy",
+    )
+    def destroy(self, request, *args, **kwargs) -> Response:
+        artefact = cast(SignalReportArtefact, self.get_object())
+        if artefact.type not in SignalReportArtefact.LOG_ARTEFACT_TYPES:
+            return Response(
+                {
+                    "error": f"Only log artefacts may be deleted via this endpoint. This artefact has type '{artefact.type}'."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        artefact.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @extend_schema(
+        responses={
+            200: OpenApiResponse(
+                response=PushedBranchDiffResponseSerializer,
+                description="The pushed branch's unified diff against its base branch.",
+            ),
+            400: OpenApiResponse(description="Artefact is not a pushed_branch, or is missing repository/branch."),
+            404: OpenApiResponse(description="Artefact not found, or no GitHub integration can access the repository."),
+            502: OpenApiResponse(
+                description="GitHub could not produce the diff (branch not found, comparison failed)."
+            ),
+        },
+        summary="Fetch the diff for a pushed_branch artefact",
+        description=(
+            "Fetch the unified diff of a `pushed_branch` artefact's branch against its base branch via the "
+            "team's GitHub integration — lets the UI render the would-be PR diff without a PR being opened."
+        ),
+        operation_id="signals_report_artefacts_diff",
+    )
+    @action(detail=True, methods=["get"], url_path="diff", required_scopes=["task:read"])
+    def diff(self, request: Request, *args, **kwargs) -> Response:
+        artefact = cast(SignalReportArtefact, self.get_object())
+        if artefact.type != SignalReportArtefact.ArtefactType.PUSHED_BRANCH:
+            return Response(
+                {"error": f"Diffs are only available for pushed_branch artefacts, not '{artefact.type}'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            content = json.loads(artefact.content)
+        except (json.JSONDecodeError, ValueError):
+            content = {}
+        repository = content.get("repository")
+        branch = content.get("branch")
+        base_branch = content.get("base_branch")
+        if not repository or not branch:
+            return Response(
+                {"error": "Artefact is missing a repository or branch."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        github = GitHubIntegration.first_for_team_repository(self.team.id, repository)
+        if github is None:
+            return Response(
+                {"error": f"No GitHub integration can access '{repository}'."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        result = github.get_branch_diff(repository, branch, base_branch)
+        if not result.get("success"):
+            # Surface a clean message rather than the raw GitHub error body. A 404 from the
+            # compare API means the branch (or repo) isn't on the remote — most often a branch
+            # that was deleted or never pushed.
+            if result.get("status_code") == 404:
+                return Response(
+                    {
+                        "error": f"Branch '{branch}' or repository '{repository}' was not found on GitHub — "
+                        "it may have been deleted, or the branch was never pushed."
+                    },
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            logger.warning(
+                "signals pushed_branch diff fetch failed",
+                repository=repository,
+                branch=branch,
+                status_code=result.get("status_code"),
+            )
+            return Response(
+                {"error": "GitHub could not produce the diff for this branch."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return Response({"diff": result["diff"], "base_branch": result["base_branch"]})
 
 
 @extend_schema_view(list=extend_schema(exclude=True))

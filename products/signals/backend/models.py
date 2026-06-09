@@ -346,12 +346,52 @@ class SignalReportArtefact(UUIDModel):
         REPO_SELECTION = "repo_selection"
         SUGGESTED_REVIEWERS = "suggested_reviewers"
         DISMISSAL = "dismissal"
+        CODE_REFERENCE = "code_reference"
+        CODE_DIFF = "code_diff"
+        LINE_REFERENCE = "line_reference"
+        PUSHED_BRANCH = "pushed_branch"
+        TASK_RUN = "task_run"
+        NOTE = "note"
+
+    # Every artefact is an append-only, point-in-time log entry — nothing is mutated in place by
+    # the producers. The two sets below classify *what an entry means*, not how it is written:
+    #   - status artefacts describe the report's current state (judgments, repo selection,
+    #     suggested reviewers). They are appended on each (re)assessment via `append_status`; the
+    #     report's *current* status is the latest row of that type by `created_at` (the serializer
+    #     derives priority/actionability/reviewers with `order_by("-created_at")[:1]` subqueries).
+    #   - log artefacts record discrete work done on a report (code references, diffs, branches,
+    #     task runs, notes). Appended via `add_log`.
+    # `signal_finding` is appended too, but its logical identity is `(report, content.signal_id)`:
+    # a new signal yields a new entry, re-researching an existing signal appends a new version
+    # (latest per signal_id wins). It is intentionally in neither set.
+    STATUS_ARTEFACT_TYPES: frozenset[str] = frozenset(
+        {
+            ArtefactType.SAFETY_JUDGMENT,
+            ArtefactType.ACTIONABILITY_JUDGMENT,
+            ArtefactType.PRIORITY_JUDGMENT,
+            ArtefactType.REPO_SELECTION,
+            ArtefactType.SUGGESTED_REVIEWERS,
+        }
+    )
+    LOG_ARTEFACT_TYPES: frozenset[str] = frozenset(
+        {
+            ArtefactType.CODE_REFERENCE,
+            ArtefactType.CODE_DIFF,
+            ArtefactType.LINE_REFERENCE,
+            ArtefactType.PUSHED_BRANCH,
+            ArtefactType.TASK_RUN,
+            ArtefactType.NOTE,
+        }
+    )
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE)
     report = models.ForeignKey(SignalReport, on_delete=models.CASCADE, related_name="artefacts")
     type = models.CharField(max_length=100, choices=ArtefactType)
     content = models.TextField()
     created_at = models.DateTimeField(auto_now_add=True)
+    # Nullable so the migration is a fast, rolling-deploy-safe `ADD COLUMN ... NULL`; `auto_now`
+    # populates it on every subsequent save, so existing rows fill in the next time they change.
+    updated_at = models.DateTimeField(auto_now=True, null=True)
 
     class Meta:
         indexes = [
@@ -359,6 +399,32 @@ class SignalReportArtefact(UUIDModel):
             # For JOINs involving matching a report to artifact of a certain type
             models.Index(fields=["report", "type"], name="signals_sig_report_type_idx"),
         ]
+
+    @classmethod
+    def append_status(cls, *, team_id: int, report_id: str, type: str, content: str) -> "SignalReportArtefact":
+        """Append a new version of a status artefact (see `STATUS_ARTEFACT_TYPES`) and return it.
+
+        Status artefacts are append-only: each (re)assessment creates a new row, and the report's
+        current status is the latest row of that type (by `created_at`). `content` is JSON text.
+        """
+        if type not in cls.STATUS_ARTEFACT_TYPES:
+            raise ValueError(f"{type!r} is not a status artefact type")
+        return cls.objects.create(team_id=team_id, report_id=report_id, type=type, content=content)
+
+    @classmethod
+    def add_log(cls, *, team_id: int, report_id: str, type: str, content: str) -> "SignalReportArtefact":
+        """Append a log artefact (see `LOG_ARTEFACT_TYPES`) to a report and return it.
+
+        Log artefacts accumulate — each call creates a new row. `content` is serialized JSON text.
+        """
+        if type not in cls.LOG_ARTEFACT_TYPES:
+            raise ValueError(f"{type!r} is not a log artefact type")
+        return cls.objects.create(team_id=team_id, report_id=report_id, type=type, content=content)
+
+    def update_content(self, content: str) -> None:
+        """Replace this artefact's content in place (bumps `updated_at`). `content` is JSON text."""
+        self.content = content
+        self.save(update_fields=["content", "updated_at"])
 
 
 class SignalReportTask(UUIDModel):
