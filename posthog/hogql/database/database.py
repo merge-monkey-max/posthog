@@ -1342,17 +1342,6 @@ class Database(BaseModel):
                         continue
 
         with timings.measure("data_warehouse_tables", emit_span=True):
-
-            class WarehousePropertiesVirtualTable(VirtualTable):
-                fields: dict[str, FieldOrTable]
-                parent_table: Table
-
-                def to_printed_hogql(self):
-                    return self.parent_table.to_printed_hogql()
-
-                def to_printed_clickhouse(self, context):
-                    return self.parent_table.to_printed_clickhouse(context)
-
             with timings.measure("build_tables", emit_span=True):
                 sync_warnings_now = datetime.now(UTC)
                 for table in sources.warehouse_tables:
@@ -1364,18 +1353,12 @@ class Database(BaseModel):
                         continue
 
                     with timings.measure(f"table_{table.name}"):
-                        s3_table = table.hogql_definition(modifiers)
-
-                        sync_warnings = get_warehouse_sync_warnings(table, now=sync_warnings_now)
+                        s3_table, sync_warnings = _build_warehouse_table_definition(
+                            table, modifiers, now=sync_warnings_now
+                        )
                         if sync_warnings:
                             database._data_warehouse_sync_warnings[str(table.id)] = sync_warnings
                         primary_table = s3_table
-
-                        # If the warehouse table has no _properties_ field, then set it as a virtual table
-                        if s3_table.fields.get("properties") is None:
-                            s3_table.fields["properties"] = WarehousePropertiesVirtualTable(
-                                fields=s3_table.fields, parent_table=s3_table, hidden=True
-                            )
 
                         if table.external_data_source:
                             if not database._is_direct_query():
@@ -1874,6 +1857,36 @@ def _constant_type_to_serialized_field_type(constant_type: ast.ConstantType) -> 
 
 HOGQL_CHARACTERS_TO_BE_WRAPPED = ["@", "-", "!", "$", "+"]
 NOT_DELETED_Q = Q(deleted=False) | Q(deleted__isnull=True)
+
+
+class WarehousePropertiesVirtualTable(VirtualTable):
+    fields: dict[str, FieldOrTable]
+    parent_table: Table
+
+    def to_printed_hogql(self):
+        return self.parent_table.to_printed_hogql()
+
+    def to_printed_clickhouse(self, context):
+        return self.parent_table.to_printed_clickhouse(context)
+
+
+def _build_warehouse_table_definition(
+    warehouse_table: DataWarehouseTable, modifiers: HogQLQueryModifiers, *, now: datetime
+) -> tuple[Table, list["DataWarehouseSyncWarning"]]:
+    """Build a single warehouse table's HogQL definition (the per-table CPU work).
+
+    Pure given the already-fetched row: the s3 table, its synthetic `properties` virtual table, and its
+    sync warnings, with no I/O and no mutation of other tables. This is the unit a lazy build defers to
+    only-referenced tables; the eager build calls it for every table.
+    """
+    s3_table = warehouse_table.hogql_definition(modifiers)
+    sync_warnings = get_warehouse_sync_warnings(warehouse_table, now=now)
+    # No _properties_ field on the table → expose one as a (hidden) virtual table over the same fields.
+    if s3_table.fields.get("properties") is None:
+        s3_table.fields["properties"] = WarehousePropertiesVirtualTable(
+            fields=s3_table.fields, parent_table=s3_table, hidden=True
+        )
+    return s3_table, sync_warnings
 
 
 def _attach_external_data_sources(
