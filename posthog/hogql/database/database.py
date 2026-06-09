@@ -1556,7 +1556,9 @@ class Database(BaseModel):
 
                 try:
                     source_table = database.get_table(join.source_table_name)
-                    joining_table = database.get_table(join.joining_table_name)
+                    # Reference the join target by name; the resolver builds it lazily on traversal
+                    # (and has_table above already confirmed it exists), so the join never eagerly
+                    # forces the target table's build.
 
                     from_field = get_join_field_chain(join.source_table_key)
                     if from_field is None:
@@ -1570,7 +1572,7 @@ class Database(BaseModel):
                     source_table.fields[join.field_name] = LazyJoin(
                         from_field=from_field,
                         to_field=to_field,
-                        join_table=joining_table,
+                        join_table=join.joining_table_name,
                         join_function=(
                             join.join_function_for_experiments()
                             if "events" == join.joining_table_name and join_configuration.get("experiments_optimized")
@@ -1613,7 +1615,7 @@ class Database(BaseModel):
                                 events_table.fields[join.field_name] = LazyJoin(
                                     from_field=from_field,
                                     to_field=to_field,
-                                    join_table=joining_table,
+                                    join_table=join.joining_table_name,
                                     # reusing join_function but with different source_table_key since we're joining 'directly' on events
                                     join_function=join.join_function(
                                         override_source_table_key=override_source_table_key
@@ -1623,14 +1625,14 @@ class Database(BaseModel):
                                 table_or_field.fields[join.field_name] = LazyJoin(
                                     from_field=from_field,
                                     to_field=to_field,
-                                    join_table=joining_table,
+                                    join_table=join.joining_table_name,
                                     join_function=join.join_function(),
                                 )
                         elif isinstance(person_field, ast.LazyJoin):
                             person_field.join_table.fields[join.field_name] = LazyJoin(  # type: ignore
                                 from_field=from_field,
                                 to_field=to_field,
-                                join_table=joining_table,
+                                join_table=join.joining_table_name,
                                 join_function=join.join_function(),
                             )
 
