@@ -199,6 +199,43 @@ class TestLazyWarehouseBuild(BaseTest):
         assert dim._table_factory is not None and dim.table is None  # registered but not built
         assert self._built_warehouse_count(db) == 0
 
+    @parameterized.expand([("eager", False), ("lazy", True)])
+    def test_fk_does_not_bridge_distinct_sources(self, _name: str, lazy: bool) -> None:
+        # Cross-source isolation: a `_id` column must not infer a FK to a same-named table in a
+        # *different* external source (a different namespace). Holds in both eager and lazy builds.
+        cred = DataWarehouseCredential.objects.get(team=self.team)
+        postgres_source = ExternalDataSource.objects.get(team=self.team, source_id="src")
+        other_source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="other",
+            status=ExternalDataSource.Status.COMPLETED,
+            source_type=ExternalDataSourceType.MYSQL,
+        )
+        DataWarehouseTable.objects.create(
+            name="orders",
+            format="Parquet",
+            team=self.team,
+            external_data_source=postgres_source,
+            credential=cred,
+            url_pattern="s3://bucket/orders/*",
+            columns={
+                "id": {"hogql": "StringDatabaseField", "clickhouse": "Nullable(String)", "schema_valid": True},
+                "customer_id": {"hogql": "StringDatabaseField", "clickhouse": "Nullable(String)", "schema_valid": True},
+            },
+        )
+        # Same-named target, but in a different source/namespace (mysql.customers, not postgres.customers).
+        DataWarehouseTable.objects.create(
+            name="customers",
+            format="Parquet",
+            team=self.team,
+            external_data_source=other_source,
+            credential=cred,
+            url_pattern="s3://bucket/customers/*",
+            columns=COLUMNS,
+        )
+        orders = self._build(lazy=lazy).get_table("orders")
+        assert "customer" not in orders.fields  # no cross-source FK was wired
+
     def _view_node(self, db: Database) -> TableNode:
         node = db.tables.children["my_view"]
         assert node._table_factory is not None  # registered as a deferred stub, not an eager build
