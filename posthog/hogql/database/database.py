@@ -1567,9 +1567,6 @@ class Database(BaseModel):
                     continue
 
                 try:
-                    source_table = database.get_table(join.source_table_name)
-                    joining_table = database.get_table(join.joining_table_name)
-
                     from_field = get_join_field_chain(join.source_table_key)
                     if from_field is None:
                         continue
@@ -1578,16 +1575,23 @@ class Database(BaseModel):
                     if to_field is None:
                         continue
 
+                    # Forward join field on the source node, referencing the target by name (resolved
+                    # lazily): applied now if the source is built, or when it materializes if it's a stub.
                     join_configuration = join.configuration if isinstance(join.configuration, dict) else {}
-                    source_table.fields[join.field_name] = LazyJoin(
-                        from_field=from_field,
-                        to_field=to_field,
-                        join_table=joining_table,
-                        join_function=(
-                            join.join_function_for_experiments()
-                            if "events" == join.joining_table_name and join_configuration.get("experiments_optimized")
-                            else join.join_function()
+                    database.get_table_node(join.source_table_name).add_pending_field(
+                        join.field_name,
+                        LazyJoin(
+                            from_field=from_field,
+                            to_field=to_field,
+                            join_table=join.joining_table_name,
+                            join_function=(
+                                join.join_function_for_experiments()
+                                if "events" == join.joining_table_name
+                                and join_configuration.get("experiments_optimized")
+                                else join.join_function()
+                            ),
                         ),
+                        override=True,
                     )
 
                     if not database._is_direct_query() and join.source_table_name == "persons":
@@ -1625,7 +1629,7 @@ class Database(BaseModel):
                                 events_table.fields[join.field_name] = LazyJoin(
                                     from_field=from_field,
                                     to_field=to_field,
-                                    join_table=joining_table,
+                                    join_table=join.joining_table_name,
                                     # reusing join_function but with different source_table_key since we're joining 'directly' on events
                                     join_function=join.join_function(
                                         override_source_table_key=override_source_table_key
@@ -1635,14 +1639,14 @@ class Database(BaseModel):
                                 table_or_field.fields[join.field_name] = LazyJoin(
                                     from_field=from_field,
                                     to_field=to_field,
-                                    join_table=joining_table,
+                                    join_table=join.joining_table_name,
                                     join_function=join.join_function(),
                                 )
                         elif isinstance(person_field, ast.LazyJoin):
                             person_field.join_table.fields[join.field_name] = LazyJoin(  # type: ignore
                                 from_field=from_field,
                                 to_field=to_field,
-                                join_table=joining_table,
+                                join_table=join.joining_table_name,
                                 join_function=join.join_function(),
                             )
 

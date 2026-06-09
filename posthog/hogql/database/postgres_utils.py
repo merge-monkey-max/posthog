@@ -164,25 +164,28 @@ def _add_foreign_key_lazy_join(
     if not _is_same_external_scope(source_table_name, target_table_name, warehouse_table, database):
         return
 
-    hogql_table.fields[field_name] = LazyJoin(
-        from_field=from_field,
-        to_field=to_field,
-        join_table=target_table_name,
-        join_function=_foreign_key_join_function(from_field, to_field),
+    # Forward and reverse FK joins are attached to the source/target *nodes*, by name, via
+    # add_pending_field: applied immediately if the node is already built, or when it later materializes
+    # if it's a deferred stub. Referencing both endpoints by name (resolved lazily on traversal) means
+    # wiring a table's FK never forces another table to build.
+    database.get_table_node(source_table_name).add_pending_field(
+        field_name,
+        LazyJoin(
+            from_field=from_field,
+            to_field=to_field,
+            join_table=target_table_name,
+            join_function=_foreign_key_join_function(from_field, to_field),
+        ),
+        override=False,
     )
 
     reverse_field_name = _reverse_foreign_key_field_name(source_table_name, target_table_name)
-    # Attach the reverse FK to the target's node rather than mutating the target table directly: if the
-    # target is an unbuilt stub the field is applied when it builds, and if it's already built it's set
-    # now. override=False preserves "don't clobber an existing field". join_table is the source table
-    # object (always built while its own FKs are being wired), which the type-coercion/pushdown
-    # transforms read directly via `lazy_join.join_table`.
     database.get_table_node(target_table_name).add_pending_field(
         reverse_field_name,
         LazyJoin(
             from_field=to_field,
             to_field=from_field,
-            join_table=hogql_table,
+            join_table=source_table_name,
             join_function=_foreign_key_join_function(to_field, from_field),
         ),
         override=False,
