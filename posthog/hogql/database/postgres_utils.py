@@ -32,16 +32,20 @@ class WarehouseForeignKey:
 
 
 def add_postgres_foreign_key_lazy_joins(
-    hogql_table: Table,
+    source_name: str,
     warehouse_table: DataWarehouseTable,
     database: DatabaseTableLookup,
     schemas: Sequence[ExternalDataSchema],
 ) -> None:
+    """Wire a warehouse table's foreign keys, emitting forward/reverse joins onto the source/target
+    *nodes* by name (via add_pending_field). Works from the source's name and column metadata, so it can
+    run before the source (a deferred stub) is built and never forces it to build."""
+    columns = warehouse_table.columns or {}
     foreign_keys = _get_foreign_keys_from_schemas(schemas)
 
     for foreign_key in foreign_keys:
         _add_foreign_key_lazy_join(
-            hogql_table=hogql_table,
+            source_name=source_name,
             warehouse_table=warehouse_table,
             database=database,
             column=foreign_key.column,
@@ -54,25 +58,21 @@ def add_postgres_foreign_key_lazy_joins(
 
     # Fallback inference when explicit FK metadata is unavailable.
     # This keeps direct Postgres ergonomics high for common *_id columns.
-    if not isinstance(hogql_table.name, str):
-        return
-
-    namespace = hogql_table.name.split(".")[:-1]
-    columns = warehouse_table.columns or {}
+    namespace = source_name.split(".")[:-1]
 
     for column_name in columns.keys():
         if not column_name.endswith("_id") or len(column_name) <= 3:
             continue
 
         field_name = column_name[:-3]
-        if hogql_table.fields.get(field_name):
+        if field_name in columns:
             continue
 
         inferred_foreign_key = _find_inferred_foreign_key(
             column=column_name,
             base_name=field_name,
             namespace=namespace,
-            hogql_table=hogql_table,
+            source_name=source_name,
             warehouse_table=warehouse_table,
             database=database,
         )
@@ -80,7 +80,7 @@ def add_postgres_foreign_key_lazy_joins(
             continue
 
         _add_foreign_key_lazy_join(
-            hogql_table=hogql_table,
+            source_name=source_name,
             warehouse_table=warehouse_table,
             database=database,
             column=inferred_foreign_key.column,
@@ -125,7 +125,7 @@ def _get_foreign_keys(schema: ExternalDataSchema | None) -> list[WarehouseForeig
 
 def _add_foreign_key_lazy_join(
     *,
-    hogql_table: Table,
+    source_name: str,
     warehouse_table: DataWarehouseTable,
     database: DatabaseTableLookup,
     column: str,
@@ -146,12 +146,12 @@ def _add_foreign_key_lazy_join(
         return
 
     field_name = column[:-3] if column.endswith("_id") and len(column) > 3 else column
-    if hogql_table.fields.get(field_name):
+    # A column already named `field_name` (e.g. `user` alongside `user_id`) owns that field; don't
+    # shadow it with a FK join. Checked against column metadata so this runs without building the table.
+    if field_name in (warehouse_table.columns or {}):
         return
 
-    source_table_name = hogql_table.name if isinstance(hogql_table.name, str) else None
-    if source_table_name is None:
-        return
+    source_table_name = source_name
 
     target_table_name = _resolve_target_name(
         target_table=target_table,
@@ -292,13 +292,11 @@ def _find_inferred_foreign_key(
     column: str,
     base_name: str,
     namespace: list[str],
-    hogql_table: Table,
+    source_name: str,
     warehouse_table: DataWarehouseTable,
     database: DatabaseTableLookup,
 ) -> WarehouseForeignKey | None:
-    source_table_name = hogql_table.name if isinstance(hogql_table.name, str) else None
-    if source_table_name is None:
-        return None
+    source_table_name = source_name
 
     for candidate in _candidate_target_tables(base_name=base_name, namespace=namespace):
         if not database.has_table(candidate):

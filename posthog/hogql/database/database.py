@@ -1311,7 +1311,7 @@ class Database(BaseModel):
         warehouse_tables: TableNode = TableNode()
         self_managed_warehouse_tables: TableNode = TableNode()
         views: TableNode = TableNode()
-        warehouse_tables_to_process: list[tuple[Table, DataWarehouseTable]] = []
+        warehouse_tables_to_process: list[tuple[str, DataWarehouseTable]] = []
 
         with timings.measure("data_warehouse_saved_query", emit_span=True):
             for saved_query in sources.saved_queries:
@@ -1409,7 +1409,7 @@ class Database(BaseModel):
                                 if index == 0:
                                     primary_table = table_for_key
 
-                        warehouse_tables_to_process.append((primary_table, table))
+                        warehouse_tables_to_process.append((cast(str, primary_table.name), table))
 
         db_span.set_attribute("warehouse_table_count", len(sources.warehouse_tables))
 
@@ -1551,9 +1551,9 @@ class Database(BaseModel):
         database._add_views(views)
 
         with timings.measure("warehouse_foreign_keys", emit_span=True):
-            for hogql_table, warehouse_table_model in warehouse_tables_to_process:
+            for source_name, warehouse_table_model in warehouse_tables_to_process:
                 add_postgres_foreign_key_lazy_joins(
-                    hogql_table=hogql_table,
+                    source_name=source_name,
                     warehouse_table=warehouse_table_model,
                     database=database,
                     schemas=_get_active_external_data_schemas(warehouse_table_model),
