@@ -1,3 +1,4 @@
+import os
 import copy
 import dataclasses
 from collections import defaultdict
@@ -158,6 +159,7 @@ from posthog.models.group_type_mapping import get_group_types_for_project
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team, WeekStartDay
 from posthog.rbac.user_access_control import NO_ACCESS_LEVEL, UserAccessControl
+from posthog.settings import TEST
 
 from products.data_tools.backend.models.join import DataWarehouseJoin
 from products.data_warehouse.backend.sync_status import get_warehouse_sync_warnings
@@ -1026,6 +1028,10 @@ class Database(BaseModel):
                     send_feature_flag_events=False,
                 )
             )
+            # Test-only override: run the suite against the lazy path with HOGQL_LAZY_WAREHOUSE_TABLES=1
+            # without changing the prod default (the feature flag). Gated on TEST so it can't affect prod.
+            if TEST and (lazy_override := os.environ.get("HOGQL_LAZY_WAREHOUSE_TABLES")) is not None:
+                is_lazy_warehouse_tables_enabled = lazy_override == "1"
 
         with timings.measure("database", emit_span=True):
             direct_connection_metadata: dict[str, Any] | None = None
@@ -1973,6 +1979,23 @@ def _build_warehouse_table_definition(
     return s3_table, sync_warnings
 
 
+@dataclasses.dataclass
+class LazyValue[T]:
+    """A value built lazily and cached: `get` runs `build` on first access, stores the result, and
+    returns that same value on every later call. Backs a deferred-stub table's build-once factory —
+    clearer than memoizing via a one-element list, and avoids needing `nonlocal`. Assumes `build`
+    returns non-None (a None slot reads as not-yet-built)."""
+
+    value: T | None = None
+
+    def get(self, build: Callable[[], T]) -> T:
+        cached = self.value
+        if cached is None:
+            cached = build()
+            self.value = cached
+        return cached
+
+
 def _make_warehouse_table_factory(
     warehouse_table: DataWarehouseTable,
     modifiers: HogQLQueryModifiers,
@@ -1985,18 +2008,16 @@ def _make_warehouse_table_factory(
     so every node that references the table (its bare name and dotted name) shares one built object,
     and registers its sync warnings at build time. Lets the build defer this per-table CPU work to the
     tables a query actually touches."""
-    cache: list[Table] = []
+    cell: LazyValue[Table] = LazyValue()
 
-    def factory() -> Table:
-        if not cache:
-            s3_table, sync_warnings = _build_warehouse_table_definition(warehouse_table, modifiers, now=now)
-            s3_table.name = name
-            if sync_warnings:
-                database._data_warehouse_sync_warnings[str(warehouse_table.id)] = sync_warnings
-            cache.append(s3_table)
-        return cache[0]
+    def build() -> Table:
+        s3_table, sync_warnings = _build_warehouse_table_definition(warehouse_table, modifiers, now=now)
+        s3_table.name = name
+        if sync_warnings:
+            database._data_warehouse_sync_warnings[str(warehouse_table.id)] = sync_warnings
+        return s3_table
 
-    return factory
+    return lambda: cell.get(build)
 
 
 def _make_view_factory(
@@ -2004,29 +2025,21 @@ def _make_view_factory(
 ) -> Callable[[], FieldOrTable]:
     """A deferred builder for a saved-query view: builds its hogql_definition on first access and caches
     it, so a view is materialized only when a query references it."""
-    cache: list[FieldOrTable] = []
-
-    def factory() -> FieldOrTable:
-        if not cache:
-            cache.append(saved_query.hogql_definition(modifiers))
-        return cache[0]
-
-    return factory
+    cell: LazyValue[FieldOrTable] = LazyValue()
+    return lambda: cell.get(lambda: saved_query.hogql_definition(modifiers))
 
 
 def _make_warehouse_table_copy_factory(base_factory: Callable[[], Table], *, name: str) -> Callable[[], Table]:
     """A deferred deep-copy of a table built by `base_factory`, under a different name — mirrors the
     eager path's per-key model_copy for tables exposed under more than one dotted key."""
-    cache: list[Table] = []
+    cell: LazyValue[Table] = LazyValue()
 
-    def factory() -> Table:
-        if not cache:
-            copy = base_factory().model_copy(deep=True)
-            copy.name = name
-            cache.append(copy)
-        return cache[0]
+    def build() -> Table:
+        copy = base_factory().model_copy(deep=True)
+        copy.name = name
+        return copy
 
-    return factory
+    return lambda: cell.get(build)
 
 
 def _drain_stub_tables(node: TableNode) -> None:

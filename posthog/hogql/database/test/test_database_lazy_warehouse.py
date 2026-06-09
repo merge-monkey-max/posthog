@@ -1,5 +1,7 @@
+import os
 import datetime as dt
 
+import pytest
 from posthog.test.base import BaseTest
 
 from parameterized import parameterized
@@ -77,6 +79,15 @@ class TestLazyWarehouseBuild(BaseTest):
     def _build(self, *, lazy: bool) -> Database:
         sources = Database._fetch_sources(team=self.team)
         return Database._build_from_sources(sources, lazy_warehouse_tables=lazy)
+
+    @pytest.mark.skipif(
+        os.environ.get("HOGQL_LAZY_WAREHOUSE_TABLES") != "1",
+        reason="only runs in the lazy-validation suite (HOGQL_LAZY_WAREHOUSE_TABLES=1)",
+    )
+    def test_test_override_forces_lazy_path(self) -> None:
+        # Confirms the TEST-gated env override actually flips _fetch_sources to lazy, so a green
+        # validation run can't be a false negative from silently staying on the eager path.
+        assert Database._fetch_sources(team=self.team).lazy_warehouse_tables is True
 
     def _sql(self, db: Database, query: str) -> str:
         context = HogQLContext(
