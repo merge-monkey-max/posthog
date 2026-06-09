@@ -201,6 +201,7 @@ class HogQLDatabaseSources:
     modifiers: HogQLQueryModifiers
     is_managed_viewset_enabled: bool
     is_hogql_access_control_enabled: bool
+    lazy_warehouse_tables: bool  # defer per-table warehouse build to the tables a query references
     direct_connection_metadata: dict[str, Any] | None
     # Access-control decision, computed from a warmed UserAccessControl so build does no AC queries.
     user_access_control: Optional["UserAccessControl"]
@@ -950,7 +951,9 @@ class Database(BaseModel):
             timings=timings,
             connection_id=connection_id,
         )
-        return Database._build_from_sources(sources, timings=timings)
+        return Database._build_from_sources(
+            sources, timings=timings, lazy_warehouse_tables=sources.lazy_warehouse_tables
+        )
 
     @staticmethod
     def _fetch_sources(
@@ -1005,6 +1008,18 @@ class Database(BaseModel):
                     },
                 },
                 send_feature_flag_events=False,
+            )
+            is_lazy_warehouse_tables_enabled = bool(
+                posthoganalytics.feature_enabled(
+                    "hogql-lazy-warehouse-tables",
+                    str(team.uuid),
+                    groups={"organization": str(team.organization_id), "project": str(team.id)},
+                    group_properties={
+                        "organization": {"id": str(team.organization_id)},
+                        "project": {"id": str(team.id)},
+                    },
+                    send_feature_flag_events=False,
+                )
             )
 
         with timings.measure("database", emit_span=True):
@@ -1160,6 +1175,7 @@ class Database(BaseModel):
             modifiers=modifiers,
             is_managed_viewset_enabled=is_managed_viewset_enabled,
             is_hogql_access_control_enabled=is_hogql_access_control_enabled,
+            lazy_warehouse_tables=is_lazy_warehouse_tables_enabled,
             direct_connection_metadata=direct_connection_metadata,
             user_access_control=user_access_control,
             denied_system_table_names=denied_system_table_names,
