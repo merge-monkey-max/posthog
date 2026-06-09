@@ -1289,11 +1289,16 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                     if (flagType !== 'remote_config') {
                         const conditionsConfig = values.defaultReleaseConditions
                         if (conditionsConfig?.enabled && conditionsConfig.default_groups?.length > 0) {
+                            const aggregationGroupTypeIndex =
+                                conditionsConfig.default_groups.find(
+                                    (group) => group.aggregation_group_type_index != null
+                                )?.aggregation_group_type_index ?? null
                             baseFlagConfig = {
                                 ...baseFlagConfig,
                                 filters: {
                                     ...baseFlagConfig.filters,
                                     groups: conditionsConfig.default_groups,
+                                    aggregation_group_type_index: aggregationGroupTypeIndex,
                                 },
                             }
                         }
