@@ -6,7 +6,7 @@ import posthog from 'posthog-js'
 
 import { ViewportResolution } from '@posthog/replay-shared'
 
-import api from 'lib/api'
+import api, { ApiError } from 'lib/api'
 import { Dayjs, dayjs } from 'lib/dayjs'
 import { chainToElements } from 'lib/utils/elements-chain'
 import { getEventsWithPrimaryProperty } from 'lib/utils/primaryEventProperty'
@@ -21,6 +21,21 @@ import { SessionRecordingMetaLogicProps, sessionRecordingMetaLogic } from './ses
 
 const TWENTY_FOUR_HOURS_IN_MS = 24 * 60 * 60 * 1000 // +- before and after start and end of a recording to query for session linked events.
 const FIVE_MINUTES_IN_MS = 5 * 60 * 1000 // +- before and after start and end of a recording to query for events related by person.
+
+// Statuses that indicate a transient backend hiccup (overload, gateway timeout) rather than a
+// real client problem.
+const TRANSIENT_QUERY_STATUSES = new Set([502, 503, 504])
+
+function isTransientQueryError(error: unknown): boolean {
+    // Only backend query failures are transient. They always surface as ApiError: either a
+    // 5xx/gateway status, or no status at all when the request fails at the network level
+    // (handleFetch wraps fetch rejections in an ApiError with an undefined status). Anything
+    // else (e.g. a TypeError from a real programming bug) must surface rather than be swallowed.
+    if (!(error instanceof ApiError)) {
+        return false
+    }
+    return error.status === undefined || TRANSIENT_QUERY_STATUSES.has(error.status)
+}
 
 export const sessionEventsDataLogic = kea<sessionEventsDataLogicType>([
     path((key) => ['scenes', 'session-recordings', 'sessionEventsDataLogic', key]),
@@ -86,18 +101,47 @@ AND properties.$lib != 'web'`
                         hogql`\nORDER BY timestamp ASC\nLIMIT 1000000`) as HogQLQueryString
 
                     const tags = { scene: 'ReplaySingle', productKey: 'session_replay' }
-                    const [sessionEvents, relatedEvents]: any[] = await Promise.all([
-                        // make one query for all events that are part of the session
-                        api.queryHogQL(sessionEventsQuery, tags),
-                        // make a second for all events from that person,
-                        // not marked as part of the session
-                        // but in the same time range
-                        // these are probably e.g. backend events for the session
-                        // but with no session id
-                        // since posthog-js must always add session id we can also
-                        // take advantage of lib being materialized and further filter
-                        api.queryHogQL(relatedEventsQuery, tags),
-                    ])
+                    const runQueries = (): Promise<[any, any]> =>
+                        Promise.all([
+                            // make one query for all events that are part of the session
+                            api.queryHogQL(sessionEventsQuery, tags),
+                            // make a second for all events from that person,
+                            // not marked as part of the session
+                            // but in the same time range
+                            // these are probably e.g. backend events for the session
+                            // but with no session id
+                            // since posthog-js must always add session id we can also
+                            // take advantage of lib being materialized and further filter
+                            api.queryHogQL(relatedEventsQuery, tags),
+                        ])
+
+                    let sessionEvents: any
+                    let relatedEvents: any
+                    try {
+                        ;[sessionEvents, relatedEvents] = await runQueries()
+                    } catch (e) {
+                        // A non-transient error (e.g. a malformed query) is a real bug — let it surface.
+                        if (!isTransientQueryError(e)) {
+                            throw e
+                        }
+                        // The query endpoint can return transient 5xx/timeouts under load. Retry once
+                        // after a short delay, then degrade to an empty events panel rather than
+                        // throwing: an uncaught throw here both breaks the sidebar and (because the
+                        // error message embeds the live status code and environment id) floods error
+                        // tracking with a brand-new fingerprint per failure. The backend already tracks
+                        // these 5xx responses server-side.
+                        await new Promise((resolve) => setTimeout(resolve, 600))
+                        breakpoint()
+                        try {
+                            ;[sessionEvents, relatedEvents] = await runQueries()
+                        } catch (retryError) {
+                            if (!isTransientQueryError(retryError)) {
+                                throw retryError
+                            }
+                            console.warn('Session events query failed transiently, showing empty panel', retryError)
+                            return []
+                        }
+                    }
 
                     breakpoint()
 
