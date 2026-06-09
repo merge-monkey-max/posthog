@@ -490,7 +490,12 @@ class FunnelCorrelationQueryRunner(AnalyticsQueryRunner[FunnelCorrelationRespons
         event_correlation_query = parse_select(
             f"""
             WITH
-                funnel_actors AS MATERIALIZED (
+                -- Defined once and shared by both branches of the UNION ALL below.
+                -- Deliberately not AS MATERIALIZED: materialized CTEs are an experimental
+                -- ClickHouse 26.3 feature behind enable_materialized_cte, which is off in
+                -- every environment we run, so the keyword would be inert today and would
+                -- silently change execution whenever that setting is turned on.
+                funnel_actors AS (
                     {{funnel_persons_query}}
                 ),
                 {{date_from}} AS date_from,
@@ -556,7 +561,7 @@ class FunnelCorrelationQueryRunner(AnalyticsQueryRunner[FunnelCorrelationRespons
             raise ValidationError("Event Property Correlation expects atleast one event name to run correlation on")
 
         funnel_persons_query = self.get_funnel_actors_cte()
-        event_left_join_query = self._get_events_left_join_query("AND event_table.event IN {event_names}")
+        event_right_join_query = self._get_events_right_join_query("AND event_table.event IN {event_names}")
         target_step = self.context.max_steps
         funnel_step_names = self._get_funnel_step_names()
         date_from = self._date_range().date_from_as_hogql()
@@ -573,9 +578,11 @@ class FunnelCorrelationQueryRunner(AnalyticsQueryRunner[FunnelCorrelationRespons
                 allow_denormalized_props=False,
                 table_alias="event_table",
             )
+            # With join_use_nulls=0 (our default), unmatched LEFT JOIN rows yield '' for
+            # event_table.event rather than NULL, so guard with empty() instead of isNull().
             event_property_array_query = f"""
                 if(
-                    isNull(event_table.event),
+                    empty(event_table.event),
                     [],
                     [tuple(event_table.event, 'elements_chain', concat({event_type_expression}, '{self.ELEMENTS_DIVIDER}', event_table.elements_chain))]
                 )
@@ -583,7 +590,7 @@ class FunnelCorrelationQueryRunner(AnalyticsQueryRunner[FunnelCorrelationRespons
         else:
             event_property_array_query = """
                 if(
-                    isNull(event_table.event),
+                    empty(event_table.event),
                     [],
                     arrayMap(prop -> tuple(event_table.event, prop.1, prop.2), JSONExtractKeysAndValues(event_table.properties, 'String'))
                 )
@@ -600,10 +607,7 @@ class FunnelCorrelationQueryRunner(AnalyticsQueryRunner[FunnelCorrelationRespons
                 funnel_actors AS (
                     {{funnel_persons_query}}
                 ),
-                {{date_from}} AS date_from,
-                {{date_to}} AS date_to,
-                {target_step} AS target_step,
-                {funnel_step_names} AS funnel_step_names
+                {target_step} AS target_step
 
             SELECT
                    if(prop.1 = {{total_identifier}}, {{total_identifier}}, concat(prop.1, '::', prop.2, '::', prop.3)) as name,
@@ -617,8 +621,8 @@ class FunnelCorrelationQueryRunner(AnalyticsQueryRunner[FunnelCorrelationRespons
                         [tuple({{total_identifier}}, '', '')],
                         {event_property_array_query}
                     )) as prop
-                FROM funnel_actors
-                    {event_left_join_query}
+                FROM events AS event_table
+                    {event_right_join_query}
             )
             GROUP BY name, prop
             -- Discard high cardinality / low hits properties
@@ -783,7 +787,14 @@ class FunnelCorrelationQueryRunner(AnalyticsQueryRunner[FunnelCorrelationRespons
                 AND event.event NOT IN funnel_step_names
         """
 
-    def _get_events_left_join_query(self, extra_event_conditions: str = "") -> str:
+    def _get_events_right_join_query(self, extra_event_conditions: str = "") -> str:
+        """Join filtered events onto funnel_actors, preserving actors without events.
+
+        Written as `FROM events RIGHT JOIN funnel_actors` rather than
+        `FROM funnel_actors LEFT JOIN events`: the semantics are identical, but the
+        right table is ClickHouse's hash-build side, and that must be the small
+        funnel_actors set — not events — or memory scales with the event count.
+        """
         windowInterval = self.context.funnelWindowInterval
         windowIntervalUnit = funnel_window_interval_unit_to_sql(self.context.funnelWindowIntervalUnit)
 
@@ -797,7 +808,7 @@ class FunnelCorrelationQueryRunner(AnalyticsQueryRunner[FunnelCorrelationRespons
             join_condition = "event_table.person_id = funnel_actors.actor_id"
 
         return f"""
-            LEFT JOIN events AS event_table
+            RIGHT JOIN funnel_actors
                 ON {join_condition}
                 AND toTimeZone(toDateTime(event_table.timestamp), 'UTC') >= {{date_from}}
                 AND toTimeZone(toDateTime(event_table.timestamp), 'UTC') < {{date_to}}
