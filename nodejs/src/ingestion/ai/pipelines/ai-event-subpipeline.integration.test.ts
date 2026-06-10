@@ -230,4 +230,48 @@ describe('AI event subpipeline integration', () => {
         expect(result.result.type).toBe(PipelineResultType.DROP)
         expect(mockOutputs.produce).not.toHaveBeenCalled()
     })
+
+    it.each([
+        ['SDK client (base_url set directly)', { $ai_base_url: 'https://ai-gateway.us.posthog.com/v1' }],
+        [
+            'OTel client (base_url mapped from server.address)',
+            { $ai_ingestion_source: 'otel', 'server.address': 'ai-gateway.us.posthog.com' },
+        ],
+    ])('drops a %s generation routed through the AI gateway', async (_label, properties) => {
+        const event = createAiEvent({ properties })
+
+        const { pipeline, mockOutputs } = buildPipeline()
+        const result = await pipeline.process(createOkContext(createInput(event), {}))
+
+        expect(result.result.type).toBe(PipelineResultType.DROP)
+        expect(mockOutputs.produce).not.toHaveBeenCalled()
+    })
+
+    it("keeps the gateway's own event ($ai_gateway: true, provider base_url)", async () => {
+        const event = createAiEvent({
+            properties: {
+                $ai_gateway: true,
+                $ai_ingestion_source: 'gateway',
+                $ai_base_url: 'https://api.anthropic.com',
+            },
+        })
+
+        const { pipeline, mockOutputs } = buildPipeline()
+        const result = await pipeline.process(createOkContext(createInput(event), {}))
+
+        expect(result.result.type).toBe(PipelineResultType.OK)
+        const { properties } = getProduceCall(mockOutputs)
+        expect(properties.$ai_gateway).toBe(true)
+        expect(properties.$ai_base_url).toBe('https://api.anthropic.com')
+    })
+
+    it('keeps a direct provider generation (non-gateway base_url)', async () => {
+        const event = createAiEvent({ properties: { $ai_base_url: 'https://api.openai.com' } })
+
+        const { pipeline, mockOutputs } = buildPipeline()
+        const result = await pipeline.process(createOkContext(createInput(event), {}))
+
+        expect(result.result.type).toBe(PipelineResultType.OK)
+        expect(mockOutputs.produce).toHaveBeenCalledTimes(1)
+    })
 })
