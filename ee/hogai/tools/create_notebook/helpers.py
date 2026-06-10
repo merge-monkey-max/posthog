@@ -1,8 +1,13 @@
 from collections.abc import Sequence
 from enum import Enum
+from typing import Any
+
+from django.db.models import F
+from django.utils import timezone
 
 from posthog.models import Team, User
 
+from products.notebooks.backend import collab
 from products.notebooks.backend.models import Notebook
 from products.posthog_ai.backend.models.assistant import AgentArtifact
 
@@ -18,6 +23,45 @@ class ArtifactStatus(Enum):
     CREATED = "created"
     UPDATED = "updated"
     FAILED_TO_UPDATE = "failed_to_update"
+
+
+MARKDOWN_NOTEBOOK_NODE_ID = "markdown-notebook-v2"
+MARKDOWN_NOTEBOOK_NODE_TYPE = "ph-markdown-notebook"
+
+
+def _get_markdown_notebook_node(content: Any) -> dict[str, Any] | None:
+    if not isinstance(content, dict):
+        return None
+
+    nodes = content.get("content")
+    if not isinstance(nodes, list) or len(nodes) != 1:
+        return None
+
+    node = nodes[0]
+    if not isinstance(node, dict) or node.get("type") != MARKDOWN_NOTEBOOK_NODE_TYPE:
+        return None
+
+    return node
+
+
+def _build_markdown_notebook_doc(markdown: str, existing_content: Any) -> dict[str, Any]:
+    existing_node = _get_markdown_notebook_node(existing_content)
+    existing_attrs = existing_node.get("attrs") if existing_node else None
+    attrs: dict[str, Any] = existing_attrs.copy() if isinstance(existing_attrs, dict) else {}
+    node_id = attrs.get("nodeId")
+    if not isinstance(node_id, str) or not node_id:
+        attrs["nodeId"] = MARKDOWN_NOTEBOOK_NODE_ID
+    attrs["markdown"] = markdown
+
+    return {
+        "type": "doc",
+        "content": [
+            {
+                "type": MARKDOWN_NOTEBOOK_NODE_TYPE,
+                "attrs": attrs,
+            }
+        ],
+    }
 
 
 async def create_or_update_notebook_artifact(
@@ -60,6 +104,7 @@ async def save_notebook_to_db(
     blocks: Sequence[StoredBlock],
     title: str,
     state_messages: Sequence[AssistantMessageUnion],
+    markdown_content: str | None = None,
 ) -> Notebook:
     """
     Save or update a real Notebook record with the same short_id as the artifact.
@@ -67,6 +112,20 @@ async def save_notebook_to_db(
     If a Notebook with the artifact's short_id already exists, update its content.
     Otherwise, create a new Notebook.
     """
+    existing_notebook = await Notebook.objects.filter(team=team, short_id=artifact.short_id).afirst()
+    if existing_notebook and markdown_content is not None and _get_markdown_notebook_node(existing_notebook.content):
+        await Notebook.objects.filter(pk=existing_notebook.pk).aupdate(
+            content=_build_markdown_notebook_doc(markdown_content, existing_notebook.content),
+            title=title,
+            text_content=markdown_content,
+            version=F("version") + 1,
+            last_modified_by=user,
+            last_modified_at=timezone.now(),
+        )
+        await existing_notebook.arefresh_from_db()
+        await collab.apublish_notebook_update(team.id, str(existing_notebook.short_id), existing_notebook.version)
+        return existing_notebook
+
     # Resolve viz refs through the unified handler (state → AgentArtifact → Insight),
     # matching the chat preview. A direct AgentArtifact query misses state-only charts.
     ref_ids = [block.artifact_id for block in blocks if isinstance(block, VisualizationRefBlock)]
@@ -106,8 +165,10 @@ async def save_notebook_to_db(
     if not created:
         notebook.content = tiptap_doc
         notebook.title = title
+        notebook.version += 1
         notebook.last_modified_by = user
-        await notebook.asave(update_fields=["content", "title", "last_modified_by", "last_modified_at"])
+        await notebook.asave(update_fields=["content", "title", "version", "last_modified_by", "last_modified_at"])
+        await collab.apublish_notebook_update(team.id, str(notebook.short_id), notebook.version)
 
     return notebook
 

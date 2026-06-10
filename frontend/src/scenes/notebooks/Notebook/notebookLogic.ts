@@ -1,3 +1,4 @@
+import { EventSourceMessage } from '@microsoft/fetch-event-source'
 import { sendableSteps } from '@tiptap/pm/collab'
 import {
     BuiltLogic,
@@ -25,7 +26,7 @@ import api from 'lib/api'
 import { EditorRange, JSONContent } from 'lib/components/RichContentEditor/types'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-import { base64Decode, base64Encode, downloadFile, slugify } from 'lib/utils'
+import { base64Decode, base64Encode, downloadFile, objectsEqual, slugify } from 'lib/utils'
 import { accessLevelSatisfied } from 'lib/utils/accessControlUtils'
 import { commentsLogic } from 'scenes/comments/commentsLogic'
 import { urls } from 'scenes/urls'
@@ -38,6 +39,7 @@ import {
     notebooksModel,
     openNotebook,
 } from '~/models/notebooksModel'
+import type { NotebookArtifactContent } from '~/queries/schema/schema-assistant-messages'
 import { AnyResponseType, NodeKind } from '~/queries/schema/schema-general'
 import { isHogQLQuery, isSavedInsightNode } from '~/queries/utils'
 import {
@@ -70,6 +72,22 @@ import {
     TableOfContentData,
 } from '../types'
 import { updateContentHeading } from '../utils'
+import {
+    NotebookArtifactApplyMode,
+    insertMarkdownAfterNotebookAIChatMarker,
+    preserveNotebookAIChatMarker,
+} from './markdownNotebookRuntime'
+import {
+    appendMarkdownNotebookBlock,
+    buildMarkdownNotebookContent,
+    getMarkdownNotebookMarkdown,
+    getMarkdownNotebookNodeId,
+    getMarkdownNotebookTextContent,
+    getMarkdownNotebookTitle,
+    isMarkdownNotebookContent,
+    notebookArtifactContentToMarkdown,
+    serializeMarkdownNotebookComponent,
+} from './markdownNotebookV2'
 import { NOTEBOOKS_VERSION, migrate } from './migrations/migrate'
 import { shouldWarnBeforeLeavingNotebook } from './notebookBeforeUnload'
 import { notebookCollabLogic } from './notebookCollabLogic'
@@ -79,6 +97,10 @@ import { notebookSettingsLogic } from './notebookSettingsLogic'
 
 export const SYNC_DELAY = 1000
 const NOTEBOOK_REFRESH_MS = window.location.origin === 'http://localhost:8000' ? 5000 : 30000
+
+function getNotebookTextContent(content: JSONContent | null | undefined, editorText: string): string {
+    return getMarkdownNotebookTextContent(content) ?? editorText
+}
 
 export type NotebookLogicMode = 'notebook' | 'canvas'
 
@@ -178,6 +200,16 @@ export const notebookLogic = kea<notebookLogicType>([
         editorIsReady: true,
         onEditorUpdate: true,
         onEditorSelectionUpdate: true,
+        setAutosavePaused: (paused: boolean) => ({ paused }),
+        setMarkdownEditorInteractionActive: (active: boolean) => ({ active }),
+        handleMarkdownEditorChange: (markdown: string) => ({ markdown }),
+        setMarkdownEditorDraft: (draft: string | null) => ({ draft }),
+        setMarkdownEditorBuffer: (buffered: string | null) => ({ buffered }),
+        applyNotebookArtifactMarkdown: (
+            content: NotebookArtifactContent,
+            chatId?: string,
+            mode: NotebookArtifactApplyMode = 'replace'
+        ) => ({ content, chatId, mode }),
         setLocalContent: (jsonContent: JSONContent, updateEditor = false, skipCapture = false) => ({
             jsonContent,
             updateEditor,
@@ -188,6 +220,8 @@ export const notebookLogic = kea<notebookLogicType>([
         clearPreviewContent: true,
         loadNotebook: true,
         scheduleNotebookRefresh: true,
+        connectMarkdownUpdateStream: true,
+        disconnectMarkdownUpdateStream: true,
         saveNotebook: (notebook: Pick<NotebookType, 'content' | 'title'>) => ({ notebook }),
         renameNotebook: (title: string) => ({ title }),
         setEditingNodeEditing: (nodeId: string, editing: boolean) => ({ nodeId, editing }),
@@ -255,6 +289,33 @@ export const notebookLogic = kea<notebookLogicType>([
             {
                 setPreviewContent: (_, { jsonContent }) => jsonContent,
                 clearPreviewContent: () => null,
+            },
+        ],
+        autosavePaused: [
+            false,
+            {
+                setAutosavePaused: (_, { paused }) => paused,
+            },
+        ],
+        markdownEditorInteractionActive: [
+            false,
+            {
+                setMarkdownEditorInteractionActive: (_, { active }) => active,
+            },
+        ],
+        // The markdown the editor renders while an interaction (insert menu, toolbar) is active —
+        // it freezes the editor value so logic-side content changes don't disturb the interaction.
+        markdownEditorDraft: [
+            null as string | null,
+            {
+                setMarkdownEditorDraft: (_, { draft }) => draft,
+            },
+        ],
+        // Edits made while an interaction is active, flushed to localContent when it ends.
+        markdownEditorBuffer: [
+            null as string | null,
+            {
+                setMarkdownEditorBuffer: (_, { buffered }) => buffered,
             },
         ],
         editor: [
@@ -445,15 +506,15 @@ export const notebookLogic = kea<notebookLogicType>([
                                     version: sendable.version,
                                     steps: stepsJson,
                                     content: values.editor?.getJSON(),
-                                    text_content: values.editor?.getText() || '',
+                                    text_content: getNotebookTextContent(
+                                        values.editor?.getJSON() ?? notebook.content,
+                                        values.editor?.getText() || ''
+                                    ),
                                     title: notebook.title,
                                     cursor_head: values.ttEditor.state.selection.head,
                                 }
                             )
                             actions.ackLocalSteps(stepsJson, String(sendable.clientID))
-                            if (notebook.content === values.localContent) {
-                                actions.clearLocalContent()
-                            }
                             refreshTreeItem('notebook', String(values.notebook.short_id))
                             return response
                         } catch (error: any) {
@@ -497,7 +558,7 @@ export const notebookLogic = kea<notebookLogicType>([
                         const response = await api.notebooks.update(values.notebook.short_id, {
                             version: values.notebook.version,
                             content: notebook.content,
-                            text_content: values.editor?.getText() || '',
+                            text_content: getNotebookTextContent(notebook.content, values.editor?.getText() || ''),
                             title: notebook.title,
                         })
 
@@ -515,14 +576,34 @@ export const notebookLogic = kea<notebookLogicType>([
                             }
                         }
 
-                        // If the object is identical then no edits were made, so we can safely clear the local changes
-                        if (notebook.content === values.localContent) {
-                            actions.clearLocalContent()
-                        }
                         refreshTreeItem('notebook', String(values.notebook.short_id))
                         return response
                     } catch (error: any) {
                         if (error.code === 'conflict') {
+                            const currentLocalContent = values.localContent
+                            const savedContent = values.notebook.content
+                            if (
+                                isMarkdownNotebookContent(savedContent) &&
+                                isMarkdownNotebookContent(currentLocalContent)
+                            ) {
+                                try {
+                                    const freshNotebook = await api.notebooks.get(
+                                        values.notebook.short_id,
+                                        undefined,
+                                        {}
+                                    )
+                                    if (freshNotebook && isMarkdownNotebookContent(freshNotebook.content)) {
+                                        // The markdown editor merges fresh server content into local edits
+                                        // through its remoteValue path and re-emits the merged content,
+                                        // which retries the save against the new version.
+                                        refreshTreeItem('notebook', String(values.notebook.short_id))
+                                        return freshNotebook
+                                    }
+                                } catch {
+                                    // Fall through to the manual conflict path if refreshing content fails.
+                                }
+                            }
+
                             actions.clearLocalContent()
                             actions.showConflictWarning()
                             return null
@@ -565,7 +646,7 @@ export const notebookLogic = kea<notebookLogicType>([
                         ? updateContentHeading(values.content, title)
                         : values.content
 
-                    let textContent = values.editor?.getText() || ''
+                    let textContent = getNotebookTextContent(content, values.editor?.getText() || '')
                     if (isRegularNotebookDuplication && textContent.startsWith(values.title)) {
                         textContent = title + textContent.slice(values.title.length)
                     }
@@ -608,9 +689,31 @@ export const notebookLogic = kea<notebookLogicType>([
             },
         ],
         collabEnabled: [
-            (s) => [s.featureFlags, s.isLocalOnly],
-            (featureFlags: Record<string, string | boolean>, isLocalOnly: boolean): boolean =>
-                !!featureFlags[FEATURE_FLAGS.NOTEBOOKS_COLLABORATION] && !isLocalOnly,
+            (s) => [s.featureFlags, s.isLocalOnly, s.localContent, s.notebook],
+            (
+                featureFlags: Record<string, string | boolean>,
+                isLocalOnly: boolean,
+                localContent: JSONContent | null,
+                notebook: NotebookType | null
+            ): boolean =>
+                !!featureFlags[FEATURE_FLAGS.NOTEBOOKS_COLLABORATION] &&
+                !isLocalOnly &&
+                !isMarkdownNotebookContent(localContent || notebook?.content),
+        ],
+        markdownRealtimeEnabled: [
+            (s) => [(_, props) => props, s.mode, s.isLocalOnly, s.content, s.notebook],
+            (
+                props: NotebookLogicProps,
+                mode: NotebookLogicMode,
+                isLocalOnly: boolean,
+                content: JSONContent,
+                notebook: NotebookType | null
+            ): boolean =>
+                mode === 'notebook' &&
+                !props.cachedNotebook &&
+                !isLocalOnly &&
+                !!notebook &&
+                isMarkdownNotebookContent(content),
         ],
         notebookMissing: [
             (s) => [s.notebook, s.notebookLoading, s.mode],
@@ -625,10 +728,21 @@ export const notebookLogic = kea<notebookLogicType>([
                 return previewContent || localContent || notebook?.content || []
             },
         ],
+        markdownEditorMarkdown: [(s) => [s.content], (content): string => getMarkdownNotebookMarkdown(content)],
+        markdownEditorNodeId: [(s) => [s.content], (content): string => getMarkdownNotebookNodeId(content)],
+        markdownEditorValue: [
+            (s) => [s.markdownEditorDraft, s.markdownEditorMarkdown],
+            (markdownEditorDraft, markdownEditorMarkdown): string => markdownEditorDraft ?? markdownEditorMarkdown,
+        ],
         title: [
             (s) => [s.notebook, s.content],
             (notebook, content): string => {
-                const contentTitle = content?.content?.[0].content?.[0].text || 'Untitled'
+                const firstTextNode = content?.content?.[0]?.content?.[0]
+                const contentTitle = isMarkdownNotebookContent(content)
+                    ? getMarkdownNotebookTitle(content)
+                    : typeof firstTextNode?.text === 'string'
+                      ? firstTextNode.text
+                      : null
                 return contentTitle || notebook?.title || 'Untitled'
             },
         ],
@@ -848,6 +962,90 @@ export const notebookLogic = kea<notebookLogicType>([
         ],
     }),
     listeners(({ values, actions, cache }) => ({
+        connectMarkdownUpdateStream: () => {
+            if (!values.markdownRealtimeEnabled) {
+                return
+            }
+
+            cache.disposables.add(
+                () => {
+                    const controller = new AbortController()
+
+                    const onMessage = (msg: EventSourceMessage): void => {
+                        if (msg.id) {
+                            cache.markdownUpdateStreamLastEventId = msg.id
+                        }
+
+                        if (msg.event !== 'update' && msg.event !== 'step') {
+                            return
+                        }
+
+                        let version = msg.id ? parseInt(msg.id.split('-', 1)[0], 10) : null
+                        if (msg.event === 'update' && msg.data) {
+                            try {
+                                const payload = JSON.parse(msg.data) as { version?: unknown }
+                                if (typeof payload.version === 'number') {
+                                    version = payload.version
+                                }
+                            } catch (e) {
+                                posthog.captureException(e as Error, { action: 'notebook markdown stream parse' })
+                            }
+                        }
+
+                        if (!version || !values.notebook || version <= values.notebook.version) {
+                            return
+                        }
+
+                        if (values.notebookLoading) {
+                            return
+                        }
+
+                        actions.loadNotebook()
+                    }
+
+                    const onError = (error: any): void => {
+                        if (controller.signal.aborted) {
+                            return
+                        }
+                        const message = error instanceof Error ? error.message : String(error)
+                        posthog.captureException(error instanceof Error ? error : new Error(message), {
+                            action: 'notebook markdown stream',
+                        })
+                    }
+
+                    const onClose = (): void => {
+                        if (controller.signal.aborted) {
+                            return
+                        }
+                        actions.connectMarkdownUpdateStream()
+                    }
+
+                    void api.notebooks
+                        .collabStream(values.shortId, {
+                            onMessage,
+                            onError,
+                            onClose,
+                            signal: controller.signal,
+                            lastEventId: cache.markdownUpdateStreamLastEventId,
+                        })
+                        .catch((error) => {
+                            if (controller.signal.aborted) {
+                                return
+                            }
+                            onError(error)
+                            actions.connectMarkdownUpdateStream()
+                        })
+
+                    return () => controller.abort()
+                },
+                'markdownUpdateStream',
+                { pauseOnPageHidden: false }
+            )
+        },
+        disconnectMarkdownUpdateStream: () => {
+            cache.disposables.dispose('markdownUpdateStream')
+            cache.markdownUpdateStreamLastEventId = undefined
+        },
         insertAfterLastNode: async ({ content }) => {
             await runWhenEditorIsReady(
                 () => !!values.editor && (values.isLocalOnly || !!values.notebook),
@@ -898,6 +1096,22 @@ export const notebookLogic = kea<notebookLogicType>([
                 },
             }
 
+            if (isMarkdownNotebookContent(values.content)) {
+                actions.setLocalContent(
+                    appendMarkdownNotebookBlock(
+                        values.content,
+                        serializeMarkdownNotebookComponent('Query', {
+                            query: {
+                                kind: NodeKind.SavedInsightNode,
+                                shortId: insightShortId,
+                            },
+                        })
+                    )
+                )
+                lemonToast.success('Insight added to notebook')
+                return
+            }
+
             let inserted = false
 
             if (insertionPosition !== null && values.editor) {
@@ -940,6 +1154,17 @@ export const notebookLogic = kea<notebookLogicType>([
                 },
             }
 
+            if (isMarkdownNotebookContent(values.content)) {
+                actions.setLocalContent(
+                    appendMarkdownNotebookBlock(
+                        values.content,
+                        serializeMarkdownNotebookComponent('Experiment', { id: experimentId })
+                    )
+                )
+                lemonToast.success('Experiment added to notebook')
+                return
+            }
+
             let inserted = false
 
             if (insertionPosition !== null && values.editor) {
@@ -974,6 +1199,59 @@ export const notebookLogic = kea<notebookLogicType>([
                 lemonToast.warning('Could not add experiment to notebook')
             }
         },
+        handleMarkdownEditorChange: ({ markdown }) => {
+            if (values.markdownEditorInteractionActive) {
+                actions.setMarkdownEditorBuffer(markdown)
+                actions.setMarkdownEditorDraft(markdown)
+                return
+            }
+
+            if (markdown === values.markdownEditorMarkdown) {
+                return
+            }
+
+            actions.setLocalContent(buildMarkdownNotebookContent(markdown, values.markdownEditorNodeId))
+        },
+
+        setMarkdownEditorInteractionActive: ({ active }) => {
+            if (active) {
+                if (values.markdownEditorDraft === null) {
+                    actions.setMarkdownEditorDraft(values.markdownEditorMarkdown)
+                }
+                actions.setAutosavePaused(true)
+                return
+            }
+
+            const bufferedMarkdown = values.markdownEditorBuffer
+            actions.setMarkdownEditorBuffer(null)
+            if (bufferedMarkdown !== null && bufferedMarkdown !== values.markdownEditorMarkdown) {
+                actions.setLocalContent(buildMarkdownNotebookContent(bufferedMarkdown, values.markdownEditorNodeId))
+            }
+            actions.setMarkdownEditorDraft(null)
+            actions.setAutosavePaused(false)
+        },
+
+        applyNotebookArtifactMarkdown: ({ content, chatId, mode }) => {
+            const artifactMarkdown = notebookArtifactContentToMarkdown(content)
+            if (!artifactMarkdown.trim()) {
+                return
+            }
+
+            const currentMarkdown = values.markdownEditorValue
+            const nextMarkdown =
+                mode === 'insert-after-chat'
+                    ? insertMarkdownAfterNotebookAIChatMarker(artifactMarkdown, currentMarkdown, chatId)
+                    : preserveNotebookAIChatMarker(artifactMarkdown, currentMarkdown, chatId)
+            if (nextMarkdown === currentMarkdown) {
+                return
+            }
+
+            actions.setMarkdownEditorBuffer(null)
+            actions.setMarkdownEditorDraft(null)
+            actions.setAutosavePaused(false)
+            actions.setLocalContent(buildMarkdownNotebookContent(nextMarkdown, values.markdownEditorNodeId))
+        },
+
         setLocalContent: async ({ updateEditor, jsonContent, skipCapture }, breakpoint) => {
             if (
                 values.mode !== 'canvas' &&
@@ -998,6 +1276,10 @@ export const notebookLogic = kea<notebookLogicType>([
 
             await breakpoint(SYNC_DELAY)
 
+            if (values.autosavePaused) {
+                return
+            }
+
             if (values.mode === 'canvas') {
                 // TODO: We probably want this to be configurable
                 cache.lastState = base64Encode(JSON.stringify(jsonContent))
@@ -1017,7 +1299,7 @@ export const notebookLogic = kea<notebookLogicType>([
                 })
             }
 
-            if (!values.isLocalOnly && values.content && !values.notebookLoading) {
+            if (!values.isLocalOnly && values.localContent && values.content && !values.notebookLoading) {
                 actions.saveNotebook({
                     content: values.content,
                     title: values.title,
@@ -1074,7 +1356,20 @@ export const notebookLogic = kea<notebookLogicType>([
             actions.setCommentContexts(next)
         },
 
-        saveNotebookSuccess: actions.scheduleNotebookRefresh,
+        saveNotebookSuccess: ({ payload }) => {
+            // Clear only the saved object; newer edits get a new object. For markdown notebooks a
+            // conflict resolution reload also lands here, but then the loaded server content differs
+            // from the attempted content — the local draft must survive so the editor can merge and retry.
+            const attemptedContent = payload?.notebook.content
+            if (
+                attemptedContent === values.localContent &&
+                (!isMarkdownNotebookContent(attemptedContent) ||
+                    objectsEqual(values.notebook?.content, attemptedContent))
+            ) {
+                actions.clearLocalContent()
+            }
+            actions.scheduleNotebookRefresh()
+        },
         loadNotebookSuccess: () => {
             actions.scheduleNotebookRefresh()
             actions.maybeLoadComments()
@@ -1182,13 +1477,13 @@ export const notebookLogic = kea<notebookLogicType>([
                 return
             }
 
-            // When collab is enabled, SSE will handle real-time sync, no polling needed
-            if (values.collabEnabled) {
-                return
-            }
-
             // Remove any existing refresh timeout
             cache.disposables.dispose('refreshTimeout')
+
+            // When collab or markdown realtime is enabled, SSE handles sync.
+            if (values.collabEnabled || values.markdownRealtimeEnabled) {
+                return
+            }
 
             // Add new refresh timeout
             cache.disposables.add(() => {
@@ -1233,6 +1528,14 @@ export const notebookLogic = kea<notebookLogicType>([
                 actions.receiveNotebookUpdate(notebook)
             }
             // If the notebook ever changes, we want to reset the scheduled refresh
+            actions.scheduleNotebookRefresh()
+        },
+        markdownRealtimeEnabled: (enabled: boolean) => {
+            if (enabled) {
+                actions.connectMarkdownUpdateStream()
+            } else {
+                actions.disconnectMarkdownUpdateStream()
+            }
             actions.scheduleNotebookRefresh()
         },
         comments: (comments: CommentType[] | undefined | null) => {

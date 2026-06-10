@@ -16,6 +16,7 @@ from posthog.schema import (
     HumanMessage,
     MaxBillingContext,
     MaxInsightContext,
+    MaxNotebookContext,
     MaxUIContext,
     ModeContext,
 )
@@ -279,6 +280,10 @@ class AssistantContextManager(AssistantContextMixin):
 
             notebook_texts = []
             for nb in ui_context.notebooks:
+                if nb.markdown_with_insertion_placeholder:
+                    notebook_texts.append(self._format_markdown_notebook_context(nb))
+                    continue
+
                 ctx = await NotebookContext.from_short_id(self._team, nb.id)
                 if ctx:
                     notebook_texts.append(ctx.format())
@@ -333,6 +338,41 @@ class AssistantContextManager(AssistantContextMixin):
                 evaluations_context,
             )
         return None
+
+    def _format_markdown_notebook_context(self, notebook: MaxNotebookContext) -> str:
+        title = notebook.name or f"Notebook {notebook.id}"
+        chat_id = notebook.insertion_placeholder_block_id or "unknown"
+        chat_marker = notebook.insertion_placeholder_marker or f'<Chat id="{chat_id}" />'
+        markdown = notebook.markdown_with_insertion_placeholder or ""
+
+        return "\n".join(
+            [
+                f"Notebook: {title}",
+                f"short_id: {notebook.id}",
+                "",
+                "The user is asking from a Markdown notebook v2 editor.",
+                f"Inline AI chat id: {chat_id}",
+                f"The chat is anchored in the markdown below at the marker `{chat_marker}`.",
+                "Placement rules when changing notebook content:",
+                (
+                    f"- Insert new or generated content immediately after `{chat_marker}`, unless the user "
+                    'explicitly names a different location. Phrases like "here", "this spot", "below", or '
+                    '"above" also refer to this anchor.'
+                ),
+                f"- Keep `{chat_marker}` in the markdown exactly once — never remove, move, or duplicate it.",
+                "- Leave the rest of the notebook unchanged unless the user asks you to change it.",
+                (
+                    "Use notebook tools against the current notebook when changing notebook content. "
+                    "For Markdown notebook v2, preserve the single ph-markdown-notebook node and update "
+                    "its attrs.markdown with valid markdown instead of replacing it with legacy rich-text blocks."
+                ),
+                "",
+                "Current notebook markdown with inline AI chat:",
+                "```markdown",
+                markdown,
+                "```",
+            ]
+        )
 
     def _build_insight_context(
         self,
