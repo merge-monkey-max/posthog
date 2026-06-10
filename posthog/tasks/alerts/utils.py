@@ -14,6 +14,8 @@ from posthog.schema import (
     AlertConditionType,
     AlertState,
     ChartDisplayType,
+    FunnelConversionMetric,
+    FunnelsAlertConfig,
     InsightThreshold,
     InsightThresholdType,
     NodeKind,
@@ -131,6 +133,29 @@ def validate_alert_config(
         # so only the query kind, condition/threshold compatibility, and bounds are validated.
         if kind != NodeKind.HOG_QL_QUERY:
             raise ValueError(f"SQL alert config requires a HogQLQuery insight, got '{kind}'")
+        _validate_condition_threshold_compatibility(parsed_condition, threshold_config)
+        if require_threshold_bounds and detector_config is None:
+            validate_threshold_bounds_required(threshold_config)
+        return
+
+    if config_type == "FunnelsAlertConfig":
+        # A funnel STEPS result is a single snapshot, so funnel alerts are absolute-only in v1
+        # (relative change needs a prior window — a deliberate fast-follow).
+        if kind != NodeKind.FUNNELS_QUERY:
+            raise ValueError(f"Funnel alert config requires a FunnelsQuery insight, got '{kind}'")
+        if parsed_condition.type != AlertConditionType.ABSOLUTE_VALUE:
+            raise ValueError("Funnel alerts only support absolute value conditions")
+        try:
+            parsed_funnel_config = FunnelsAlertConfig.model_validate(config)
+        except Exception:
+            raise ValueError(f"Alert has invalid FunnelsAlertConfig: {config}")
+        step = parsed_funnel_config.funnel_step
+        if step is not None and step < 0:
+            raise ValueError(f"funnel_step must be >= 0, got {step}")
+        if parsed_funnel_config.metric == FunnelConversionMetric.CONVERSION_FROM_PREVIOUS and step == 0:
+            raise ValueError(
+                "conversion_from_previous is undefined at the first step; use conversion_from_start instead"
+            )
         _validate_condition_threshold_compatibility(parsed_condition, threshold_config)
         if require_threshold_bounds and detector_config is None:
             validate_threshold_bounds_required(threshold_config)
