@@ -19629,6 +19629,61 @@ export namespace Schemas {
     }
 
     /**
+     * * `events` - events
+     * * `person-updates` - person-updates
+     * * `data-warehouse-table` - data-warehouse-table
+     */
+    export type HogFunctionFiltersSourceEnum = typeof HogFunctionFiltersSourceEnum[keyof typeof HogFunctionFiltersSourceEnum];
+
+
+    export const HogFunctionFiltersSourceEnum = {
+      Events: 'events',
+      PersonUpdates: 'person-updates',
+      DataWarehouseTable: 'data-warehouse-table',
+    } as const;
+
+    export type HogFunctionFiltersActionsItem = { [key: string]: unknown };
+
+    export type HogFunctionFiltersEventsItem = { [key: string]: unknown };
+
+    export type HogFunctionFiltersDataWarehouseItem = { [key: string]: unknown };
+
+    export type HogFunctionFiltersPropertiesItem = { [key: string]: unknown };
+
+    export interface HogFunctionFilters {
+      source?: HogFunctionFiltersSourceEnum;
+      actions?: HogFunctionFiltersActionsItem[];
+      events?: HogFunctionFiltersEventsItem[];
+      data_warehouse?: HogFunctionFiltersDataWarehouseItem[];
+      properties?: HogFunctionFiltersPropertiesItem[];
+      bytecode?: unknown;
+      transpiled?: unknown;
+      filter_test_accounts?: boolean;
+      bytecode_error?: string;
+    }
+
+    export interface HogFlowConversionEvent {
+      /** Event/action filters for this conversion event, same shape as trigger filters: {events: [{id, name, type: 'events', properties?: [<cond>]}], actions?: [...], properties?: [<cond>]}. bytecode is compiled server-side. */
+      filters: HogFunctionFilters;
+    }
+
+    export type HogFlowConversionFiltersItem = { [key: string]: unknown };
+
+    export interface HogFlowConversion {
+      /** Property-based conversion conditions, as an ARRAY of property filters: [{key, value, operator, type: person|hogql}, ...]. Event-based goals do NOT go here — put them in 'events'. Empty array = any event within the window converts. */
+      filters?: HogFlowConversionFiltersItem[];
+      /** Event-based conversion goals: [{filters: {events: [{id, name, type: 'events'}], ...}}]. */
+      events?: HogFlowConversionEvent[];
+      /**
+         * Conversion window in minutes after a person enters the workflow. null = no explicit window.
+         * @nullable
+         */
+      window_minutes?: number | null;
+      /** Compiled server-side from 'filters'. Do not set; ignored if sent. */
+      bytecode?: unknown;
+    }
+
+    /**
      * * `continue` - continue
      * * `branch` - branch
      */
@@ -19670,40 +19725,6 @@ export namespace Schemas {
       Branch: 'branch',
     } as const;
 
-    /**
-     * * `events` - events
-     * * `person-updates` - person-updates
-     * * `data-warehouse-table` - data-warehouse-table
-     */
-    export type HogFunctionFiltersSourceEnum = typeof HogFunctionFiltersSourceEnum[keyof typeof HogFunctionFiltersSourceEnum];
-
-
-    export const HogFunctionFiltersSourceEnum = {
-      Events: 'events',
-      PersonUpdates: 'person-updates',
-      DataWarehouseTable: 'data-warehouse-table',
-    } as const;
-
-    export type HogFunctionFiltersActionsItem = { [key: string]: unknown };
-
-    export type HogFunctionFiltersEventsItem = { [key: string]: unknown };
-
-    export type HogFunctionFiltersDataWarehouseItem = { [key: string]: unknown };
-
-    export type HogFunctionFiltersPropertiesItem = { [key: string]: unknown };
-
-    export interface HogFunctionFilters {
-      source?: HogFunctionFiltersSourceEnum;
-      actions?: HogFunctionFiltersActionsItem[];
-      events?: HogFunctionFiltersEventsItem[];
-      data_warehouse?: HogFunctionFiltersDataWarehouseItem[];
-      properties?: HogFunctionFiltersPropertiesItem[];
-      bytecode?: unknown;
-      transpiled?: unknown;
-      filter_test_accounts?: boolean;
-      bytecode_error?: string;
-    }
-
     export interface HogFlowAction {
       /** Unique node ID within the workflow. */
       id: string;
@@ -19732,7 +19753,7 @@ export namespace Schemas {
          * @maxLength 100
          */
       type: string;
-      /** Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel, filters?}. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. delay: {delay_duration: '<number><unit>'} where unit is m|h|d. Fractions OK ('0.5m'=30s; seconds unsupported). Per-unit max m<=60, h<=24, d<=30; values above are SILENTLY CLAMPED. Max 30d. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. wait_until_condition: {condition: {filters}, max_wait_duration: <duration>} (same rules as delay). exit: {reason}. */
+      /** Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel, filters?}. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. delay: {delay_duration: '<number><unit>'} where unit is m|h|d. Fractions OK ('0.5m'=30s; seconds unsupported). Per-unit max m<=60, h<=24, d<=30; values above are SILENTLY CLAMPED. Max 30d. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same rules as delay). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. exit: {reason}. */
       config: unknown;
       /** Output variable definition for downstream actions. */
       output_variable?: unknown;
@@ -19803,8 +19824,8 @@ export namespace Schemas {
       readonly trigger: unknown;
       /** Optional dedup: {hash: <HogQL template>, ttl: <seconds, 60-94608000>, threshold?: <int>}. Server compiles bytecode from hash. Omit to disable. */
       trigger_masking?: HogFlowMasking | null;
-      /** Conversion goal: {filters: [<cond>, ...], window_minutes}. <cond>: {key, value, operator, type: event|person|group}. Empty filters = any event in window. Required for exit_on_conversion / exit_on_trigger_not_matched_or_conversion. bytecode compiled server-side. */
-      conversion?: unknown;
+      /** Conversion goal. filters: ARRAY of property conditions [{key, value, operator, type: person|hogql}]; events: event-based goals [{filters: {events: [...]}}]; window_minutes: minutes after entry. Required for exit_on_conversion / exit_on_trigger_not_matched_or_conversion. bytecode compiled server-side. */
+      conversion?: HogFlowConversion | null;
       /** exit_only_at_end: only at exit node (default). exit_on_conversion: also on conversion (needs 'conversion'; silent no-op otherwise). exit_on_trigger_not_matched: also when trigger filter stops matching. exit_on_trigger_not_matched_or_conversion: both (needs 'conversion').
        *
        * * `exit_on_conversion` - Conversion
@@ -30474,8 +30495,8 @@ export namespace Schemas {
       readonly trigger?: unknown;
       /** Optional dedup: {hash: <HogQL template>, ttl: <seconds, 60-94608000>, threshold?: <int>}. Server compiles bytecode from hash. Omit to disable. */
       trigger_masking?: HogFlowMasking | null;
-      /** Conversion goal: {filters: [<cond>, ...], window_minutes}. <cond>: {key, value, operator, type: event|person|group}. Empty filters = any event in window. Required for exit_on_conversion / exit_on_trigger_not_matched_or_conversion. bytecode compiled server-side. */
-      conversion?: unknown;
+      /** Conversion goal. filters: ARRAY of property conditions [{key, value, operator, type: person|hogql}]; events: event-based goals [{filters: {events: [...]}}]; window_minutes: minutes after entry. Required for exit_on_conversion / exit_on_trigger_not_matched_or_conversion. bytecode compiled server-side. */
+      conversion?: HogFlowConversion | null;
       /** exit_only_at_end: only at exit node (default). exit_on_conversion: also on conversion (needs 'conversion'; silent no-op otherwise). exit_on_trigger_not_matched: also when trigger filter stops matching. exit_on_trigger_not_matched_or_conversion: both (needs 'conversion').
        *
        * * `exit_on_conversion` - Conversion

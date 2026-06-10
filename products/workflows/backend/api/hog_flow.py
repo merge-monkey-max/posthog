@@ -11,7 +11,7 @@ import structlog
 import posthoganalytics
 from django_filters import BaseInFilter, CharFilter, FilterSet
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_spectacular.utils import OpenApiParameter, extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_field
 from rest_framework import exceptions, serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.pagination import LimitOffsetPagination
@@ -175,7 +175,10 @@ class HogFlowActionSerializer(serializers.Serializer):
             "seconds unsupported). Per-unit max m<=60, h<=24, d<=30; values above are SILENTLY CLAMPED. "
             "Max 30d. "
             "conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. "
-            "wait_until_condition: {condition: {filters}, max_wait_duration: <duration>} (same rules as delay). "
+            "wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, "
+            "type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same rules as "
+            "delay). Continues when condition.filters match OR any events entry fires; each events entry "
+            "must target at least one event or action. "
             "exit: {reason}."
         ),
     )
@@ -414,6 +417,69 @@ class HogFlowMaskingSerializer(serializers.Serializer):
         return super().validate(attrs)
 
 
+@extend_schema_field(HogFunctionFiltersSerializer)
+class HogFlowConversionEventFiltersField(serializers.JSONField):
+    # Schema-typed as HogFunctionFilters for codegen, but runtime-lenient: drafts may hold invalid
+    # filters, and HogFlowSerializer.validate compiles/validates these with draft leniency.
+    pass
+
+
+class HogFlowConversionEventSerializer(serializers.Serializer):
+    filters = HogFlowConversionEventFiltersField(
+        help_text=(
+            "Event/action filters for this conversion event, same shape as trigger filters: "
+            "{events: [{id, name, type: 'events', properties?: [<cond>]}], actions?: [...], "
+            "properties?: [<cond>]}. bytecode is compiled server-side."
+        )
+    )
+
+
+class HogFlowConversionSerializer(serializers.Serializer):
+    filters = serializers.ListField(
+        child=serializers.DictField(),
+        required=False,
+        help_text=(
+            "Property-based conversion conditions, as an ARRAY of property filters: "
+            "[{key, value, operator, type: person|hogql}, ...]. Event-based goals do NOT go here — "
+            "put them in 'events'. Empty array = any event within the window converts."
+        ),
+    )
+    events = serializers.ListField(
+        child=HogFlowConversionEventSerializer(),
+        required=False,
+        help_text="Event-based conversion goals: [{filters: {events: [{id, name, type: 'events'}], ...}}].",
+    )
+    window_minutes = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        help_text="Conversion window in minutes after a person enters the workflow. null = no explicit window.",
+    )
+    # Not DRF read_only: drf-spectacular puts readOnly fields in the component's `required` list
+    # (shared by request and response schemas), which would make generated write schemas demand a
+    # server-computed field. Instead it's optional here and stripped in to_internal_value, so a
+    # client-supplied value still never reaches validated_data.
+    bytecode = serializers.JSONField(
+        required=False, allow_null=True, help_text="Compiled server-side from 'filters'. Do not set; ignored if sent."
+    )
+
+    def to_internal_value(self, data):
+        # bytecode is server-computed; never trust a client-supplied value (the matcher executes it).
+        if isinstance(data, dict) and "bytecode" in data:
+            data = {k: v for k, v in data.items() if k != "bytecode"}
+        # Legacy shape guard (mirrors the one-time backfill in migration 0009): some clients sent an
+        # event-based goal as an object in 'filters' (e.g. {"events": [...], "source": "events"}).
+        # That belongs in 'events' — relocate it before field validation so the old shape is still
+        # accepted and compiled (filters only takes an array of property conditions) instead of 400ing.
+        if isinstance(data, dict) and isinstance(data.get("filters"), dict) and data["filters"].get("events"):
+            data = {**data, "events": [*(data.get("events") or []), {"filters": data["filters"]}], "filters": []}
+        return super().to_internal_value(data)
+
+    def to_representation(self, value):
+        # Pass stored JSON through untouched — rows written before the 'events' slot existed may hold
+        # legacy shapes (object in 'filters') that field-level coercion would mangle on read.
+        return value
+
+
 class HogFlowScheduleSerializer(serializers.ModelSerializer):
     class Meta:
         model = HogFlowSchedule
@@ -529,13 +595,14 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             "Server compiles bytecode from hash. Omit to disable."
         ),
     )
-    conversion = serializers.JSONField(
+    conversion = HogFlowConversionSerializer(
         required=False,
         allow_null=True,
         help_text=(
-            "Conversion goal: {filters: [<cond>, ...], window_minutes}. <cond>: {key, value, operator, "
-            "type: event|person|group}. Empty filters = any event in window. Required for exit_on_conversion / "
-            "exit_on_trigger_not_matched_or_conversion. bytecode compiled server-side."
+            "Conversion goal. filters: ARRAY of property conditions [{key, value, operator, type: person|hogql}]; "
+            "events: event-based goals [{filters: {events: [...]}}]; window_minutes: minutes after entry. "
+            "Required for exit_on_conversion / exit_on_trigger_not_matched_or_conversion. "
+            "bytecode compiled server-side."
         ),
     )
     exit_condition = serializers.ChoiceField(
@@ -645,16 +712,6 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         conversion = data.get("conversion")
         if conversion is not None:
             filters = conversion.get("filters")
-            # Forward guard for the legacy bad shape (see migration 0009): an event-based conversion
-            # goal stored as an object in `conversion.filters` (e.g. {"events": [...], "source": "events"})
-            # belongs in `conversion.events`. `conversion.filters` is an array of property filters, so the
-            # object both crashes the property picker and is invisible to the matcher. Relocate it here so
-            # no client (web UI, API, MCP) can persist the malformed shape; it then compiles through the
-            # conversion.events path below.
-            if isinstance(filters, dict) and filters.get("events"):
-                data["conversion"]["events"] = [*(conversion.get("events") or []), {"filters": filters}]
-                data["conversion"]["filters"] = []
-                filters = []
             if filters:
                 serializer = HogFunctionFiltersSerializer(data={"properties": filters}, context=self.context)
                 if self.context.get("is_draft"):
