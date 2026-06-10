@@ -21,6 +21,21 @@ from llm_gateway.request_context import (
 
 logger = structlog.get_logger(__name__)
 
+# Keys automatically injected by LiteLLM into `metadata` that should not be captured
+# as event properties to avoid payload bloat or credential leakage.
+_LITELLM_INTERNAL_METADATA_KEYS = frozenset({
+    "usage_object",
+    "model_group",
+    "endpoint",
+    "user_api_key",
+    "user_api_key_hash",
+    "user_api_key_alias",
+    "user_api_key_team_id",
+    "user_api_key_org_id",
+    "user_api_key_user_id",
+    "user_api_key_end_user_id",
+})
+
 
 def _replace_binary_content(data: Any) -> Any:
     """
@@ -233,6 +248,11 @@ class PostHogCallback(InstrumentedCallback):
             for key, value in posthog_properties.items():
                 properties[key] = value
 
+        if isinstance(metadata, dict):
+            for key, value in metadata.items():
+                if key not in properties and key != "user_id" and key not in _LITELLM_INTERNAL_METADATA_KEYS:
+                    properties[key] = value
+
         posthog_flags = get_posthog_flags() or {}
         if isinstance(posthog_flags, dict):
             for flag_key, variant in posthog_flags.items():
@@ -322,6 +342,11 @@ class PostHogCallback(InstrumentedCallback):
         if isinstance(posthog_properties, dict):
             for key, value in posthog_properties.items():
                 properties[key] = value
+
+        if isinstance(metadata, dict):
+            for key, value in metadata.items():
+                if key not in properties and key != "user_id" and key not in _LITELLM_INTERNAL_METADATA_KEYS:
+                    properties[key] = value
 
         posthog_flags = get_posthog_flags() or {}
         if isinstance(posthog_flags, dict):
