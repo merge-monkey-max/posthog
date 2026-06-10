@@ -25,6 +25,7 @@ import type {
     ExternalDataSourceSerializersApi,
     ExternalDataSourcesBulkUpdateSchemasPartialUpdateParams,
     ExternalDataSourcesCheckCdcPrerequisitesCreate200,
+    ExternalDataSourcesConnectLinkRetrieveParams,
     ExternalDataSourcesConnectionsListParams,
     ExternalDataSourcesListParams,
     FixHogqlListParams,
@@ -56,6 +57,10 @@ import type {
     QueryTabStateApi,
     QueryTabStateListParams,
     ResetPasswordResponseApi,
+    SourceConnectLinkApi,
+    SourceCredentialApi,
+    SourceCredentialCreateApi,
+    SourceSetupApi,
     TableApi,
     ViewLinkApi,
     ViewLinkValidationApi,
@@ -1073,6 +1078,45 @@ export const externalDataSourcesCheckCdcPrerequisitesCreate = async (
     )
 }
 
+export const getExternalDataSourcesConnectLinkRetrieveUrl = (
+    projectId: string,
+    params: ExternalDataSourcesConnectLinkRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/external_data_sources/connect_link/?${stringifiedParams}`
+        : `/api/projects/${projectId}/external_data_sources/connect_link/`
+}
+
+/**
+ * Return a secure browser link for connecting a data warehouse source.
+ *
+ * For OAuth sources the link starts the OAuth authorize flow; for credential sources it opens a minimal
+ * connect page where the user enters only their credentials — no table selection, no source creation.
+ * Either way the user authenticates in their browser, credentials never pass through the agent, and the
+ * agent finishes setup afterwards by passing the resulting reference (integration id or credential id)
+ * to data-warehouse-source-setup.
+ */
+export const externalDataSourcesConnectLinkRetrieve = async (
+    projectId: string,
+    params: ExternalDataSourcesConnectLinkRetrieveParams,
+    options?: RequestInit
+): Promise<SourceConnectLinkApi> => {
+    return apiMutator<SourceConnectLinkApi>(getExternalDataSourcesConnectLinkRetrieveUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getExternalDataSourcesConnectionsListUrl = (
     projectId: string,
     params?: ExternalDataSourcesConnectionsListParams
@@ -1129,6 +1173,31 @@ export const externalDataSourcesDatabaseSchemaCreate = async (
     })
 }
 
+export const getExternalDataSourcesSetupCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/external_data_sources/setup/`
+}
+
+/**
+ * One-shot data warehouse source setup.
+ *
+ * Validate credentials, discover available tables, enable them all with sensible sync defaults
+ * (incremental where supported, else append, else full refresh), and create the source in a single
+ * call — the caller never has to assemble a `schemas` array. For fine-grained table/sync control,
+ * use the lower-level `database_schema` + `create` flow instead.
+ */
+export const externalDataSourcesSetupCreate = async (
+    projectId: string,
+    sourceSetupApi: SourceSetupApi,
+    options?: RequestInit
+): Promise<ExternalDataSourceSerializersApi> => {
+    return apiMutator<ExternalDataSourceSerializersApi>(getExternalDataSourcesSetupCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(sourceSetupApi),
+    })
+}
+
 export const getExternalDataSourcesSourcePrefixCreateUrl = (projectId: string) => {
     return `/api/projects/${projectId}/external_data_sources/source_prefix/`
 }
@@ -1146,6 +1215,31 @@ export const externalDataSourcesSourcePrefixCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(externalDataSourceSerializersApi),
+    })
+}
+
+export const getExternalDataSourcesStoreCredentialsCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/external_data_sources/store_credentials/`
+}
+
+/**
+ * Validate and store credentials for a data warehouse source without creating the source.
+ *
+ * Backs the source connect page: the user enters credentials directly in PostHog, they are
+ * checked against a live connection, then stored encrypted. The returned credential id can be
+ * passed to `setup` as {'credential_id': <id>} to create the source — so secrets never travel
+ * through an agent conversation.
+ */
+export const externalDataSourcesStoreCredentialsCreate = async (
+    projectId: string,
+    sourceCredentialCreateApi: SourceCredentialCreateApi,
+    options?: RequestInit
+): Promise<SourceCredentialApi> => {
+    return apiMutator<SourceCredentialApi>(getExternalDataSourcesStoreCredentialsCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(sourceCredentialCreateApi),
     })
 }
 
