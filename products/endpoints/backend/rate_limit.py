@@ -1,6 +1,11 @@
 from django.core.cache import cache
 
-from posthog.rate_limit import APIQueriesBurstThrottle, APIQueriesSustainedThrottle
+from posthog.rate_limit import (
+    APIQueriesBurstThrottle,
+    APIQueriesSustainedThrottle,
+    PersonalOrProjectSecretApiKeyRateThrottle,
+    ProjectSecretApiKeyTeamRateThrottle,
+)
 
 from products.endpoints.backend.metrics import ENDPOINT_RATE_LIMITED_TOTAL
 
@@ -91,45 +96,78 @@ def _is_materialized_endpoint_request(request, view) -> bool:
     return cached_status
 
 
-class EndpointBurstThrottle(APIQueriesBurstThrottle):
+class _EndpointThrottleMixin(PersonalOrProjectSecretApiKeyRateThrottle):
+    """Adds the higher materialized-endpoint rate on top of the PSAK-aware base throttle."""
+
+    materialized_rate: str
+    materialized_scope: str
+
+    def _apply_materialized_rate(self, request, view) -> None:
+        if _is_materialized_endpoint_request(request, view):
+            self.rate = self.materialized_rate
+            self.scope = self.materialized_scope
+            self.num_requests, self.duration = self.parse_rate(self.rate)
+
+    def allow_request(self, request, view):
+        self._apply_materialized_rate(request, view)
+
+        allowed = super().allow_request(request, view)
+        if not allowed:
+            try:
+                ENDPOINT_RATE_LIMITED_TOTAL.labels(scope=self.scope).inc()
+            except Exception:
+                pass
+        return allowed
+
+
+class EndpointBurstThrottle(_EndpointThrottleMixin, APIQueriesBurstThrottle):
     """
     Adaptive burst throttle for endpoints.
     Uses higher rate limit for materialized endpoints.
     Non-materialized endpoints share the api_queries_burst bucket.
     """
 
-    def allow_request(self, request, view):
-        if _is_materialized_endpoint_request(request, view):
-            self.rate = "1200/minute"
-            self.scope = "materialized_endpoint_burst"
-            self.num_requests, self.duration = self.parse_rate(self.rate)
-
-        allowed = super().allow_request(request, view)
-        if not allowed:
-            try:
-                ENDPOINT_RATE_LIMITED_TOTAL.labels(scope=self.scope).inc()
-            except Exception:
-                pass
-        return allowed
+    materialized_rate = "1200/minute"
+    materialized_scope = "materialized_endpoint_burst"
 
 
-class EndpointSustainedThrottle(APIQueriesSustainedThrottle):
+class EndpointSustainedThrottle(_EndpointThrottleMixin, APIQueriesSustainedThrottle):
     """
     Adaptive sustained throttle for endpoints.
     Uses higher rate limit for materialized endpoints.
     Non-materialized endpoints share the api_queries_sustained bucket.
     """
 
-    def allow_request(self, request, view):
+    materialized_rate = "12000/hour"
+    materialized_scope = "materialized_endpoint_sustained"
+
+
+class _EndpointProjectSecretApiKeyTeamThrottleMixin(ProjectSecretApiKeyTeamRateThrottle):
+    """Adds the higher materialized-endpoint rate on top of the PSAK team aggregate throttle."""
+
+    materialized_rate: str
+    materialized_scope: str
+
+    def _apply_materialized_rate(self, request, view) -> None:
         if _is_materialized_endpoint_request(request, view):
-            self.rate = "12000/hour"
-            self.scope = "materialized_endpoint_sustained"
+            self.rate = self.materialized_rate
+            self.scope = self.materialized_scope
             self.num_requests, self.duration = self.parse_rate(self.rate)
 
-        allowed = super().allow_request(request, view)
-        if not allowed:
-            try:
-                ENDPOINT_RATE_LIMITED_TOTAL.labels(scope=self.scope).inc()
-            except Exception:
-                pass
-        return allowed
+    def allow_request(self, request, view):
+        self._apply_materialized_rate(request, view)
+        return super().allow_request(request, view)
+
+
+class EndpointProjectSecretApiKeyTeamBurstThrottle(_EndpointProjectSecretApiKeyTeamThrottleMixin):
+    scope = APIQueriesBurstThrottle.scope
+    rate = APIQueriesBurstThrottle.rate
+    materialized_rate = EndpointBurstThrottle.materialized_rate
+    materialized_scope = "materialized_endpoint_psak_team_burst"
+
+
+class EndpointProjectSecretApiKeyTeamSustainedThrottle(_EndpointProjectSecretApiKeyTeamThrottleMixin):
+    scope = APIQueriesSustainedThrottle.scope
+    rate = APIQueriesSustainedThrottle.rate
+    materialized_rate = EndpointSustainedThrottle.materialized_rate
+    materialized_scope = "materialized_endpoint_psak_team_sustained"
