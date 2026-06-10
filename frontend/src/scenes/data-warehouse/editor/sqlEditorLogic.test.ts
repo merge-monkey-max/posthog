@@ -2,11 +2,13 @@ import { router } from 'kea-router'
 import { expectLogic, partial } from 'kea-test-utils'
 
 import { databaseTableListLogic } from 'scenes/data-management/database/databaseTableListLogic'
+import { insightsApi } from 'scenes/insights/utils/api'
 import { sceneLogic } from 'scenes/sceneLogic'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
+import { insightsModel } from '~/models/insightsModel'
 import { dataVisualizationLogic } from '~/queries/nodes/DataVisualization/dataVisualizationLogic'
 import * as queryRunner from '~/queries/query'
 import {
@@ -824,6 +826,65 @@ describe('sqlEditorLogic', () => {
 
             expect(logic.values.activeTab?.name).toEqual('Untitled')
             expect(logic.values.activeTab?.description).toEqual('')
+        })
+
+        it.each([
+            {
+                name: 'syncs the active tab when the insight is renamed from another surface',
+                payload: { ...MOCK_INSIGHT, name: 'Renamed elsewhere', description: 'Updated elsewhere' },
+                shouldSync: true,
+                expectedName: 'Renamed elsewhere',
+                expectedDescription: 'Updated elsewhere',
+            },
+            {
+                name: 'ignores rename broadcasts for a different insight',
+                payload: { ...MOCK_INSIGHT, short_id: 'zzz999' as InsightShortId, name: 'Some other insight' },
+                shouldSync: false,
+                expectedName: MOCK_INSIGHT.name,
+                expectedDescription: MOCK_INSIGHT.description,
+            },
+        ])('$name', async ({ payload, shouldSync, expectedName, expectedDescription }) => {
+            await loadInsight()
+            insightsModel.mount()
+
+            insightsModel.actions.renameInsightSuccess(payload as QueryBasedInsightModel)
+
+            if (shouldSync) {
+                await expectLogic(logic).toDispatchActions(['updateTab'])
+            } else {
+                await new Promise((resolve) => setTimeout(resolve, 0))
+            }
+
+            expect(logic.values.activeTab?.name).toEqual(expectedName)
+            expect(logic.values.activeTab?.description).toEqual(expectedDescription)
+            expect(logic.values.editingInsight?.name).toEqual(expectedName)
+            expect(logic.values.editingInsight?.description).toEqual(expectedDescription)
+        })
+
+        it('saving after a remote rename sends the fresh name, not the stale tab state', async () => {
+            await loadInsight()
+            insightsModel.mount()
+
+            const updateSpy = jest
+                .spyOn(insightsApi, 'update')
+                .mockImplementation(async (_id, payload) => ({ ...MOCK_INSIGHT, ...payload }) as QueryBasedInsightModel)
+
+            // The insight is renamed from another surface while this tab is open.
+            insightsModel.actions.renameInsightSuccess({
+                ...MOCK_INSIGHT,
+                name: 'Renamed elsewhere',
+            } as QueryBasedInsightModel)
+            await expectLogic(logic).toDispatchActions(['updateTab'])
+
+            // Saving from the editor must not clobber the newer name with the stale tab state.
+            await logic.asyncActions.updateInsight()
+
+            expect(updateSpy).toHaveBeenCalledWith(
+                MOCK_INSIGHT.id,
+                expect.objectContaining({ name: 'Renamed elsewhere' })
+            )
+
+            updateSpy.mockRestore()
         })
     })
 
