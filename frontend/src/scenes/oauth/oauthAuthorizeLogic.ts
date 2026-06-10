@@ -6,6 +6,7 @@ import { router, urlToAction } from 'kea-router'
 import api from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import {
+    API_SCOPES,
     DEFAULT_OAUTH_SCOPES,
     MCP_SERVER_OAUTH_SCOPES,
     getMinimumEquivalentScopes,
@@ -23,6 +24,32 @@ export type OAuthAuthorizationFormValues = {
     scoped_teams: number[]
     access_type: 'all' | 'organizations' | 'teams'
 }
+
+const IDENTITY_SCOPES = ['openid', 'profile', 'email', 'introspection']
+
+const scopeObjectKey = (scope: string): string => (scope === '*' ? '*' : scope.split(':')[0])
+
+const toReadOnlyScope = (scope: string): string => (scope.endsWith(':write') ? `${scope.split(':')[0]}:read` : scope)
+
+const WILDCARD_READ_DESCRIPTION = 'Read access to all PostHog data'
+
+// Placeholder until applications can declare required vs optional scopes: required
+// scope objects render locked on the consent screen and can't be denied.
+const REQUIRED_SCOPE_OBJECTS: ReadonlySet<string> = new Set()
+
+// Mirrors PRIVILEGED_SCOPES + OAUTH_HIDDEN_SCOPE_OBJECTS in posthog/scopes.py: objects
+// /authorize can never grant, so the wildcard expansion must skip them or the server
+// would reject the whole submit with invalid_scope.
+const OAUTH_UNGRANTABLE_OBJECTS: ReadonlySet<string> = new Set(['llm_gateway', 'metrics', 'wizard_session'])
+
+// `*` grants read+write to everything; its read-only form is every grantable object's read
+// scope. The server-computed list is authoritative — the local API_SCOPES list both lags
+// behind new backend scopes (under-granting) and contains ungrantable ones (over-granting,
+// which the server rejects). The local fallback only covers a missing app context.
+const wildcardReadScopes = (oauthApplication: OAuthApplicationPublicMetadata | null): string[] =>
+    oauthApplication?.wildcard_read_scopes?.length
+        ? oauthApplication.wildcard_read_scopes
+        : API_SCOPES.filter(({ key }) => !OAUTH_UNGRANTABLE_OBJECTS.has(key)).map(({ key }) => `${key}:read`)
 
 const isNativeProtocol = (url: string): boolean => {
     try {
@@ -77,6 +104,8 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
     })),
     actions({
         setScopes: (scopes: string[]) => ({ scopes }),
+        setReadOnlyMode: (readOnly: boolean) => ({ readOnly }),
+        toggleDeniedScope: (scopeObject: string) => ({ scopeObject }),
         setRequiredAccessLevel: (requiredAccessLevel: 'organization' | 'team' | null) => ({ requiredAccessLevel }),
         setScopesWereDefaulted: (scopesWereDefaulted: boolean) => ({ scopesWereDefaulted }),
         setIsMcpResource: (isMcpResource: boolean) => ({ isMcpResource }),
@@ -198,6 +227,25 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
             [] as string[],
             {
                 setScopes: (_, { scopes }) => scopes,
+            },
+        ],
+        readOnlyMode: [
+            false,
+            {
+                setReadOnlyMode: (_, { readOnly }) => readOnly,
+                setScopes: () => false,
+            },
+        ],
+        deniedScopeObjects: [
+            [] as string[],
+            {
+                toggleDeniedScope: (state, { scopeObject }) =>
+                    REQUIRED_SCOPE_OBJECTS.has(scopeObject)
+                        ? state
+                        : state.includes(scopeObject)
+                          ? state.filter((s) => s !== scopeObject)
+                          : [...state, scopeObject],
+                setScopes: () => [],
             },
         ],
         requiredAccessLevel: [
@@ -326,7 +374,7 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                         : undefined,
             }),
             submit: async (values: OAuthAuthorizationFormValues) => {
-                const scopes = oauthAuthorizeLogic.values.scopes
+                const scopes = oauthAuthorizeLogic.values.effectiveScopes
                 const result = await oauthAuthorize({
                     ...values,
                     allow: true,
@@ -394,12 +442,70 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                 return teams.filter((t) => t.organization === selectedOrg)
             },
         ],
-        scopeDescriptions: [
+        identityScopeDescriptions: [
             (s) => [s.scopes],
-            (scopes: string[]): string[] => {
-                const minimumEquivalentScopes = getMinimumEquivalentScopes(scopes)
-
-                return minimumEquivalentScopes.map(getScopeDescription).filter(Boolean) as string[]
+            (scopes: string[]): string[] =>
+                scopes
+                    .filter((scope) => IDENTITY_SCOPES.includes(scope))
+                    .map(getScopeDescription)
+                    .filter(Boolean) as string[],
+        ],
+        hasWriteScopes: [
+            (s) => [s.scopes],
+            (scopes: string[]): boolean =>
+                getMinimumEquivalentScopes(scopes).some((scope) => scope.endsWith(':write') || scope === '*'),
+        ],
+        scopeRows: [
+            (s) => [s.scopes, s.deniedScopeObjects, s.readOnlyMode],
+            (
+                scopes: string[],
+                deniedScopeObjects: string[],
+                readOnlyMode: boolean
+            ): { key: string; description: string; granted: boolean; required: boolean }[] => {
+                const denied = new Set(deniedScopeObjects)
+                return getMinimumEquivalentScopes(scopes)
+                    .filter((scope) => scope.includes(':') || scope === '*')
+                    .map((scope) => {
+                        if (scope === '*') {
+                            return {
+                                key: '*',
+                                description: readOnlyMode
+                                    ? WILDCARD_READ_DESCRIPTION
+                                    : (getScopeDescription('*') ?? '*'),
+                                granted: !denied.has('*'),
+                                required: REQUIRED_SCOPE_OBJECTS.has('*'),
+                            }
+                        }
+                        const effective = readOnlyMode ? toReadOnlyScope(scope) : scope
+                        return {
+                            key: scopeObjectKey(scope),
+                            description: getScopeDescription(effective) ?? effective,
+                            granted: !denied.has(scopeObjectKey(scope)),
+                            required: REQUIRED_SCOPE_OBJECTS.has(scopeObjectKey(scope)),
+                        }
+                    })
+            },
+        ],
+        effectiveScopes: [
+            (s) => [s.scopes, s.deniedScopeObjects, s.readOnlyMode, s.oauthApplication],
+            (
+                scopes: string[],
+                deniedScopeObjects: string[],
+                readOnlyMode: boolean,
+                oauthApplication: OAuthApplicationPublicMetadata | null
+            ): string[] => {
+                const denied = new Set(deniedScopeObjects)
+                const identity = scopes.filter((scope) => IDENTITY_SCOPES.includes(scope))
+                const resources = getMinimumEquivalentScopes(scopes)
+                    .filter((scope) => scope.includes(':') || scope === '*')
+                    .filter((scope) => !denied.has(scopeObjectKey(scope)))
+                    .flatMap((scope) => {
+                        if (scope === '*') {
+                            return readOnlyMode ? wildcardReadScopes(oauthApplication) : ['*']
+                        }
+                        return [readOnlyMode ? toReadOnlyScope(scope) : scope]
+                    })
+                return Array.from(new Set([...identity, ...resources]))
             },
         ],
         redirectDomain: [
