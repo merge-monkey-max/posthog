@@ -41,6 +41,17 @@ export interface GroupType {
     name_plural: string | null
 }
 
+// Hand-typed: mirrors AgentNoticeSerializer. Switch to the generated schema once
+// the agent_notices endpoint lands in the regenerated OpenAPI types.
+export interface AgentNotice {
+    id: string
+    message: string
+    feature_flag_key: string | null
+    starts_at: string
+    expires_at: string
+    created_at: string
+}
+
 // Global search types
 export const SearchableEntitySchema = z.enum([
     'insight',
@@ -485,6 +496,7 @@ export class ApiClient {
                     },
                 }
             },
+
         }
     }
 
@@ -515,6 +527,16 @@ export class ApiClient {
         return {
             get: async ({ projectId }: { projectId: string }): Promise<Result<Schemas.ProjectBackwardCompat>> => {
                 return this.fetchJson<Schemas.ProjectBackwardCompat>(`${this.baseUrl}/api/projects/${projectId}/`)
+            },
+
+            agentNotices: ({ projectId }: { projectId: string }) => {
+                return {
+                    list: async (): Promise<Result<AgentNotice[]>> => {
+                        return this.fetchJson<AgentNotice[]>(
+                            `${this.baseUrl}/api/projects/${projectId}/agent_notices/`
+                        )
+                    },
+                }
             },
 
             propertyDefinitions: async ({
