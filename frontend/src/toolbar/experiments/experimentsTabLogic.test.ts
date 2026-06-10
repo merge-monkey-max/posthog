@@ -7,6 +7,11 @@ jest.mock('lib/lemon-ui/LemonToast/LemonToast', () => ({
     lemonToast: { success: jest.fn(), error: jest.fn() },
 }))
 
+jest.mock('~/toolbar/toolbarPosthogJS', () => ({
+    ...jest.requireActual('~/toolbar/toolbarPosthogJS'),
+    captureToolbarException: jest.fn(),
+}))
+
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { toolbarLogic } from '~/toolbar/bar/toolbarLogic'
@@ -66,8 +71,10 @@ describe('experimentsTabLogic', () => {
 
     beforeEach(() => {
         const { lemonToast } = jest.requireMock('lib/lemon-ui/LemonToast/LemonToast')
+        const { captureToolbarException } = jest.requireMock('~/toolbar/toolbarPosthogJS')
         ;(lemonToast.success as jest.Mock).mockClear()
         ;(lemonToast.error as jest.Mock).mockClear()
+        ;(captureToolbarException as jest.Mock).mockClear()
         useMocks({
             get: {
                 '/api/projects/:team/web_experiments/': () => web_experiments,
@@ -279,61 +286,69 @@ describe('experimentsTabLogic', () => {
             global.fetch = savedFetch
         })
 
-        it('shows error toast when API returns error with detail', async () => {
-            const { lemonToast } = jest.requireMock('lib/lemon-ui/LemonToast/LemonToast')
+        const errorCases = [
+            {
+                name: '4xx validation error: shows toast inline without capturing an exception',
+                fetchMock: () =>
+                    jest.fn(() =>
+                        Promise.resolve({
+                            ok: false,
+                            status: 400,
+                            json: () =>
+                                Promise.resolve({
+                                    detail: "Experiment transform [$0] variant 'test' does not have a valid selector",
+                                }),
+                        } as any as Response)
+                    ),
+                experimentName: 'Bad Experiment',
+                expectedToast:
+                    "Experiment save failed: Experiment transform [$0] variant 'test' does not have a valid selector",
+                expectsCapture: false,
+            },
+            {
+                name: '5xx server error: shows generic toast and captures an exception',
+                fetchMock: () =>
+                    jest.fn(() =>
+                        Promise.resolve({
+                            ok: false,
+                            status: 500,
+                            json: () => Promise.reject(new Error('parse error')),
+                        } as any as Response)
+                    ),
+                experimentName: 'Server Error Experiment',
+                expectedToast: 'Experiment save failed: Request failed: 500',
+                expectsCapture: true,
+            },
+            {
+                name: 'network error: shows toast and captures an exception',
+                fetchMock: () => jest.fn(() => Promise.reject(new Error('Network error'))),
+                experimentName: 'Network Error Experiment',
+                expectedToast: 'Experiment save failed: Network error',
+                expectsCapture: true,
+            },
+        ]
 
-            global.fetch = jest.fn(() =>
-                Promise.resolve({
-                    ok: false,
-                    status: 400,
-                    json: () => Promise.resolve({ detail: 'Invalid experiment config' }),
-                } as any as Response)
-            )
+        it.each(errorCases)('$name', async ({ fetchMock, experimentName, expectedToast, expectsCapture }) => {
+            const { lemonToast } = jest.requireMock('lib/lemon-ui/LemonToast/LemonToast')
+            const { captureToolbarException } = jest.requireMock('~/toolbar/toolbarPosthogJS')
+
+            global.fetch = fetchMock()
 
             theExperimentsTabLogic.actions.newExperiment()
-            theExperimentsTabLogic.actions.setExperimentFormValue('name', 'Bad Experiment')
+            theExperimentsTabLogic.actions.setExperimentFormValue('name', experimentName)
 
             await expectLogic(theExperimentsTabLogic, () => {
                 theExperimentsTabLogic.actions.submitExperimentForm()
             }).delay(0)
 
-            expect(lemonToast.error).toHaveBeenCalledWith('Experiment save failed: Invalid experiment config')
-        })
-
-        it('shows generic error when API returns error and json parsing fails', async () => {
-            const { lemonToast } = jest.requireMock('lib/lemon-ui/LemonToast/LemonToast')
-
-            global.fetch = jest.fn(() =>
-                Promise.resolve({
-                    ok: false,
-                    status: 500,
-                    json: () => Promise.reject(new Error('parse error')),
-                } as any as Response)
-            )
-
-            theExperimentsTabLogic.actions.newExperiment()
-            theExperimentsTabLogic.actions.setExperimentFormValue('name', 'Server Error Experiment')
-
-            await expectLogic(theExperimentsTabLogic, () => {
-                theExperimentsTabLogic.actions.submitExperimentForm()
-            }).delay(0)
-
-            expect(lemonToast.error).toHaveBeenCalledWith('Experiment save failed: Request failed: 500')
-        })
-
-        it('handles network error gracefully', async () => {
-            const { lemonToast } = jest.requireMock('lib/lemon-ui/LemonToast/LemonToast')
-
-            global.fetch = jest.fn(() => Promise.reject(new Error('Network error')))
-
-            theExperimentsTabLogic.actions.newExperiment()
-            theExperimentsTabLogic.actions.setExperimentFormValue('name', 'Network Error Experiment')
-
-            await expectLogic(theExperimentsTabLogic, () => {
-                theExperimentsTabLogic.actions.submitExperimentForm()
-            }).delay(0)
-
-            expect(lemonToast.error).toHaveBeenCalledWith('Experiment save failed: Network error')
+            expect(lemonToast.error).toHaveBeenCalledWith(expectedToast)
+            if (expectsCapture) {
+                // Genuine server/network faults should still be reported to error tracking
+                expect(captureToolbarException).toHaveBeenCalledWith(expect.any(Error), 'experiment_save')
+            } else {
+                // Expected validation failures must not be reported to error tracking
+                expect(captureToolbarException).not.toHaveBeenCalled()
+            }
         })
     })
 
