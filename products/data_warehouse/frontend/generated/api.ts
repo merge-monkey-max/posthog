@@ -95,7 +95,7 @@ export const getDataModelingJobsListUrl = (projectId: string, params?: DataModel
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
@@ -180,7 +180,7 @@ export const getDataWarehouseCheckDatabaseNameRetrieveUrl = (
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
@@ -211,7 +211,7 @@ export const getDataWarehouseCompletedActivityRetrieveUrl = (projectId: string) 
 
 /**
  * Returns completed/non-running activities (jobs with status 'Completed').
-Supports pagination and cutoff time filtering.
+ * Supports pagination and cutoff time filtering.
  */
 export const dataWarehouseCompletedActivityRetrieve = async (
     projectId: string,
@@ -229,7 +229,7 @@ export const getDataWarehouseDataHealthIssuesRetrieveUrl = (projectId: string) =
 
 /**
  * Returns failed/disabled data pipeline items for the Pipeline status side panel.
-Includes: materializations, syncs, sources, destinations, and transformations.
+ * Includes: materializations, syncs, sources, destinations, and transformations.
  */
 export const dataWarehouseDataHealthIssuesRetrieve = async (
     projectId: string,
@@ -281,7 +281,7 @@ export const getDataWarehouseJobStatsRetrieveUrl = (projectId: string) => {
 
 /**
  * Returns success and failed job statistics for the last 1, 7, or 30 days.
-Query parameter 'days' can be 1, 7, or 30 (default: 7).
+ * Query parameter 'days' can be 1, 7, or 30 (default: 7).
  */
 export const dataWarehouseJobStatsRetrieve = async (projectId: string, options?: RequestInit): Promise<void> => {
     return apiMutator<void>(getDataWarehouseJobStatsRetrieveUrl(projectId), {
@@ -347,7 +347,7 @@ export const getDataWarehouseRunningActivityRetrieveUrl = (projectId: string) =>
 
 /**
  * Returns currently running activities (jobs with status 'Running').
-Supports pagination and cutoff time filtering.
+ * Supports pagination and cutoff time filtering.
  */
 export const dataWarehouseRunningActivityRetrieve = async (projectId: string, options?: RequestInit): Promise<void> => {
     return apiMutator<void>(getDataWarehouseRunningActivityRetrieveUrl(projectId), {
@@ -362,7 +362,7 @@ export const getDataWarehouseTotalRowsStatsRetrieveUrl = (projectId: string) => 
 
 /**
  * Returns aggregated statistics for the data warehouse total rows processed within the current billing period.
-Used by the frontend data warehouse scene to display usage information.
+ * Used by the frontend data warehouse scene to display usage information.
  */
 export const dataWarehouseTotalRowsStatsRetrieve = async (projectId: string, options?: RequestInit): Promise<void> => {
     return apiMutator<void>(getDataWarehouseTotalRowsStatsRetrieveUrl(projectId), {
@@ -393,7 +393,7 @@ export const getExternalDataSchemasListUrl = (projectId: string, params?: Extern
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
@@ -590,7 +590,7 @@ export const getExternalDataSourcesListUrl = (projectId: string, params?: Extern
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
@@ -722,7 +722,7 @@ export const getExternalDataSourcesBulkUpdateSchemasPartialUpdateUrl = (
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
@@ -760,11 +760,11 @@ export const getExternalDataSourcesCdcStatusRetrieveUrl = (projectId: string, id
 
 /**
  * Live CDC health for an existing source: slot/publication existence and WAL lag.
-
-Reads from the source DB via the engine adapter. Returns ``{"enabled": false}``
-when CDC is off, or the stored config plus live ``slot_exists`` /
-``publication_exists`` / ``lag_bytes`` when on. 400s if the source DB is
-unreachable so the UI can show a degraded/unreachable state.
+ *
+ * Reads from the source DB via the engine adapter. Returns ``{"enabled": false}``
+ * when CDC is off, or the stored config plus live ``slot_exists`` /
+ * ``publication_exists`` / ``lag_bytes`` when on. 400s if the source DB is
+ * unreachable so the UI can show a degraded/unreachable state.
  */
 export const externalDataSourcesCdcStatusRetrieve = async (
     projectId: string,
@@ -783,15 +783,15 @@ export const getExternalDataSourcesCheckCdcPrerequisitesForSourceCreateUrl = (pr
 
 /**
  * Validate CDC prerequisites for an existing source using its stored credentials.
-
-The detail=False ``check_cdc_prerequisites`` action is for the creation wizard,
-where the client still holds the raw connection config (incl. password) in the
-form. On the Configuration page the source already exists and secret fields are
-stripped from API responses — so the client can't supply them. This reads the
-stored (encrypted) credentials from the DB via the adapter instead.
-
-Body params: ``cdc_management_mode`` (``"posthog"`` | ``"self_managed"``),
-``cdc_slot_name`` (optional), ``cdc_publication_name`` (optional).
+ *
+ * The detail=False ``check_cdc_prerequisites`` action is for the creation wizard,
+ * where the client still holds the raw connection config (incl. password) in the
+ * form. On the Configuration page the source already exists and secret fields are
+ * stripped from API responses — so the client can't supply them. This reads the
+ * stored (encrypted) credentials from the DB via the adapter instead.
+ *
+ * Body params: ``cdc_management_mode`` (``"posthog"`` | ``"self_managed"``),
+ * ``cdc_slot_name`` (optional), ``cdc_publication_name`` (optional).
  */
 export const externalDataSourcesCheckCdcPrerequisitesForSourceCreate = async (
     projectId: string,
@@ -855,13 +855,13 @@ export const getExternalDataSourcesDisableCdcCreateUrl = (projectId: string, id:
 
 /**
  * Disable CDC on an existing source.
-
-Cancels any running CDC extraction workflow, deletes the extraction schedule,
-delegates engine-side teardown to the source's adapter (drops slot/publication
-for Postgres; equivalent for other engines), clears ``cdc_*`` keys from
-``job_inputs``, soft-deletes companion CDC tables, and sets all CDC schemas to
-``sync_type=None``, ``should_sync=False`` so the user must pick a new sync
-strategy before they resume.
+ *
+ * Cancels any running CDC extraction workflow, deletes the extraction schedule,
+ * delegates engine-side teardown to the source's adapter (drops slot/publication
+ * for Postgres; equivalent for other engines), clears ``cdc_*`` keys from
+ * ``job_inputs``, soft-deletes companion CDC tables, and sets all CDC schemas to
+ * ``sync_type=None``, ``should_sync=False`` so the user must pick a new sync
+ * strategy before they resume.
  */
 export const externalDataSourcesDisableCdcCreate = async (
     projectId: string,
@@ -883,17 +883,17 @@ export const getExternalDataSourcesEnableCdcCreateUrl = (projectId: string, id: 
 
 /**
  * Enable CDC on an existing source.
-
-Provisions engine-side CDC resources via the source's adapter, writes the CDC
-config into ``source.job_inputs``, and ensures the CDC extraction schedule
-exists. Re-runs prereq checks server-side so we never trust a stale
-client-side check.
-
-Body params: ``cdc_management_mode`` (``"posthog"`` | ``"self_managed"``),
-plus engine-specific identifier hints (e.g. ``cdc_slot_name``,
-``cdc_publication_name`` for Postgres). Universal tuning fields:
-``cdc_auto_drop_slot`` (optional bool), ``cdc_lag_warning_threshold_mb``
-(optional int), ``cdc_lag_critical_threshold_mb`` (optional int).
+ *
+ * Provisions engine-side CDC resources via the source's adapter, writes the CDC
+ * config into ``source.job_inputs``, and ensures the CDC extraction schedule
+ * exists. Re-runs prereq checks server-side so we never trust a stale
+ * client-side check.
+ *
+ * Body params: ``cdc_management_mode`` (``"posthog"`` | ``"self_managed"``),
+ * plus engine-specific identifier hints (e.g. ``cdc_slot_name``,
+ * ``cdc_publication_name`` for Postgres). Universal tuning fields:
+ * ``cdc_auto_drop_slot`` (optional bool), ``cdc_lag_warning_threshold_mb``
+ * (optional int), ``cdc_lag_critical_threshold_mb`` (optional int).
  */
 export const externalDataSourcesEnableCdcCreate = async (
     projectId: string,
@@ -996,11 +996,11 @@ export const getExternalDataSourcesUpdateCdcSettingsCreateUrl = (projectId: stri
 
 /**
  * Update CDC tuning fields without enabling/disabling.
-
-Lets users edit ``cdc_auto_drop_slot``, ``cdc_lag_warning_threshold_mb``, and
-``cdc_lag_critical_threshold_mb`` independently. These fields are universal
-across engines. Engine-specific identifiers (slot name, management mode, …)
-are immutable post-enable — switching them requires disable + enable.
+ *
+ * Lets users edit ``cdc_auto_drop_slot``, ``cdc_lag_warning_threshold_mb``, and
+ * ``cdc_lag_critical_threshold_mb`` independently. These fields are universal
+ * across engines. Engine-specific identifiers (slot name, management mode, …)
+ * are immutable post-enable — switching them requires disable + enable.
  */
 export const externalDataSourcesUpdateCdcSettingsCreate = async (
     projectId: string,
@@ -1061,9 +1061,9 @@ export const getExternalDataSourcesCheckCdcPrerequisitesCreateUrl = (projectId: 
 
 /**
  * Validate CDC prerequisites against a live Postgres connection.
-
-Used by the source wizard to surface ✅/❌ checks before source creation,
-and by the self-managed setup popup to verify user-created publications.
+ *
+ * Used by the source wizard to surface ✅/❌ checks before source creation,
+ * and by the self-managed setup popup to verify user-created publications.
  */
 export const externalDataSourcesCheckCdcPrerequisitesCreate = async (
     projectId: string,
@@ -1086,7 +1086,7 @@ export const getExternalDataSourcesConnectLinkRetrieveUrl = (
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
@@ -1099,12 +1099,12 @@ export const getExternalDataSourcesConnectLinkRetrieveUrl = (
 
 /**
  * Return a secure browser link for connecting a data warehouse source.
-
-For OAuth sources the link starts the OAuth authorize flow; for credential sources it opens a minimal
-connect page where the user enters only their credentials — no table selection, no source creation.
-Either way the user authenticates in their browser, credentials never pass through the agent, and the
-agent finishes setup afterwards by passing the resulting reference (integration id or credential id)
-to data-warehouse-source-setup.
+ *
+ * For OAuth sources the link starts the OAuth authorize flow; for credential sources it opens a minimal
+ * connect page where the user enters only their credentials — no table selection, no source creation.
+ * Either way the user authenticates in their browser, credentials never pass through the agent, and the
+ * agent finishes setup afterwards by passing the resulting reference (integration id or credential id)
+ * to data-warehouse-source-setup.
  */
 export const externalDataSourcesConnectLinkRetrieve = async (
     projectId: string,
@@ -1125,7 +1125,7 @@ export const getExternalDataSourcesConnectionsListUrl = (
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
@@ -1179,11 +1179,11 @@ export const getExternalDataSourcesSetupCreateUrl = (projectId: string) => {
 
 /**
  * One-shot data warehouse source setup.
-
-Validate credentials, discover available tables, enable them all with sensible sync defaults
-(incremental where supported, else append, else full refresh), and create the source in a single
-call — the caller never has to assemble a `schemas` array. For fine-grained table/sync control,
-use the lower-level `database_schema` + `create` flow instead.
+ *
+ * Validate credentials, discover available tables, enable them all with sensible sync defaults
+ * (incremental where supported, else append, else full refresh), and create the source in a single
+ * call — the caller never has to assemble a `schemas` array. For fine-grained table/sync control,
+ * use the lower-level `database_schema` + `create` flow instead.
  */
 export const externalDataSourcesSetupCreate = async (
     projectId: string,
@@ -1224,11 +1224,11 @@ export const getExternalDataSourcesStoreCredentialsCreateUrl = (projectId: strin
 
 /**
  * Validate and store credentials for a data warehouse source without creating the source.
-
-Backs the source connect page: the user enters credentials directly in PostHog, they are
-checked against a live connection, then stored encrypted. The returned credential id can be
-passed to `setup` as {'credential_id': <id>} to create the source — so secrets never travel
-through an agent conversation.
+ *
+ * Backs the source connect page: the user enters credentials directly in PostHog, they are
+ * checked against a live connection, then stored encrypted. The returned credential id can be
+ * passed to `setup` as {'credential_id': <id>} to create the source — so secrets never travel
+ * through an agent conversation.
  */
 export const externalDataSourcesStoreCredentialsCreate = async (
     projectId: string,
@@ -1262,7 +1262,7 @@ export const getFixHogqlListUrl = (projectId: string, params?: FixHogqlListParam
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
@@ -1344,7 +1344,7 @@ export const getInsightVariablesListUrl = (projectId: string, params?: InsightVa
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
@@ -1462,7 +1462,7 @@ export const getManagedViewsetsRetrieveUrl = (projectId: string, kind: 'revenue_
 
 /**
  * Get all views associated with a specific managed viewset.
-GET /api/environments/{team_id}/managed_viewsets/{kind}/
+ * GET /api/environments/{team_id}/managed_viewsets/{kind}/
  */
 export const managedViewsetsRetrieve = async (
     projectId: string,
@@ -1481,7 +1481,7 @@ export const getManagedViewsetsUpdateUrl = (projectId: string, kind: 'revenue_an
 
 /**
  * Enable or disable a managed viewset by kind.
-PUT /api/environments/{team_id}/managed_viewsets/{kind}/ with body {"enabled": true/false}
+ * PUT /api/environments/{team_id}/managed_viewsets/{kind}/ with body {"enabled": true/false}
  */
 export const managedViewsetsUpdate = async (
     projectId: string,
@@ -1499,7 +1499,7 @@ export const getQueryTabStateListUrl = (projectId: string, params?: QueryTabStat
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
@@ -1654,7 +1654,7 @@ export const getWarehouseModelPathsListUrl = (projectId: string, params?: Wareho
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
@@ -1696,7 +1696,7 @@ export const getWarehouseSavedQueriesListUrl = (projectId: string, params?: Ware
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
@@ -1846,10 +1846,10 @@ export const getWarehouseSavedQueriesAncestorsCreateUrl = (projectId: string, id
 
 /**
  * Return the ancestors of this saved query.
-
-By default, we return the immediate parents. The `level` parameter can be used to
-look further back into the ancestor tree. If `level` overshoots (i.e. points to only
-ancestors beyond the root), we return an empty list.
+ *
+ * By default, we return the immediate parents. The `level` parameter can be used to
+ * look further back into the ancestor tree. If `level` overshoots (i.e. points to only
+ * ancestors beyond the root), we return an empty list.
  */
 export const warehouseSavedQueriesAncestorsCreate = async (
     projectId: string,
@@ -1910,10 +1910,10 @@ export const getWarehouseSavedQueriesDescendantsCreateUrl = (projectId: string, 
 
 /**
  * Return the descendants of this saved query.
-
-By default, we return the immediate children. The `level` parameter can be used to
-look further ahead into the descendants tree. If `level` overshoots (i.e. points to only
-descendants further than a leaf), we return an empty list.
+ *
+ * By default, we return the immediate children. The `level` parameter can be used to
+ * look further ahead into the descendants tree. If `level` overshoots (i.e. points to only
+ * descendants further than a leaf), we return an empty list.
  */
 export const warehouseSavedQueriesDescendantsCreate = async (
     projectId: string,
@@ -1956,7 +1956,7 @@ export const getWarehouseSavedQueriesRevertMaterializationCreateUrl = (projectId
 
 /**
  * Undo materialization, revert back to the original view.
-(i.e. delete the materialized table and the schedule)
+ * (i.e. delete the materialized table and the schedule)
  */
 export const warehouseSavedQueriesRevertMaterializationCreate = async (
     projectId: string,
@@ -2020,9 +2020,9 @@ export const getWarehouseSavedQueriesResumeSchedulesCreateUrl = (projectId: stri
 
 /**
  * Resume paused materialization schedules for multiple matviews.
-
-Accepts a list of view IDs in the request body: {"view_ids": ["id1", "id2", ...]}
-This endpoint is idempotent - calling it on already running or non-existent schedules is safe.
+ *
+ * Accepts a list of view IDs in the request body: {"view_ids": ["id1", "id2", ...]}
+ * This endpoint is idempotent - calling it on already running or non-existent schedules is safe.
  */
 export const warehouseSavedQueriesResumeSchedulesCreate = async (
     projectId: string,
@@ -2045,7 +2045,7 @@ export const getWarehouseSavedQueryDraftsListUrl = (
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
@@ -2237,7 +2237,7 @@ export const getWarehouseTablesListUrl = (projectId: string, params?: WarehouseT
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
@@ -2434,7 +2434,7 @@ export const getWarehouseViewLinkListUrl = (projectId: string, params?: Warehous
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
@@ -2578,7 +2578,7 @@ export const getWarehouseViewLinksListUrl = (projectId: string, params?: Warehou
 
     Object.entries(params || {}).forEach(([key, value]) => {
         if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : value.toString())
+            normalizedParams.append(key, value === null ? 'null' : String(value))
         }
     })
 
