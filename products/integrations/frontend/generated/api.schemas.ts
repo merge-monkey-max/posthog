@@ -334,6 +334,11 @@ export interface GitHubTeamsResponseApi {
     has_more: boolean
 }
 
+export interface GitHubPrepareCallbackRequestApi {
+    /** Relative URL to redirect to after GitHub setup completes (e.g. account-connected for PostHog Code). */
+    next?: string
+}
+
 export type RoleExternalReferencesListParams = {
     /**
      * Number of results to return per page.
