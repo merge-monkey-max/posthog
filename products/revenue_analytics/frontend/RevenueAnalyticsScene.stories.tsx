@@ -32,7 +32,9 @@ const meta: Meta = {
         viewMode: 'story',
         mockDate: '2023-02-01',
         pageUrl: urls.revenueAnalytics(),
-        featureFlags: [FEATURE_FLAGS.REVENUE_ANALYTICS],
+        // Enable the quill charts flag so the stories snapshot the new chart rendering. The
+        // flag-off (legacy LineGraph) path is unchanged from master and already covered there.
+        featureFlags: [FEATURE_FLAGS.REVENUE_ANALYTICS, FEATURE_FLAGS.REVENUE_ANALYTICS_QUILL_CHARTS],
         testOptions: {
             waitForLoadersToDisappear: true,
         },
@@ -99,6 +101,28 @@ export function RevenueAnalyticsDashboard(): JSX.Element {
         setRevenueAnalyticsFilters([PRODUCT_A_PROPERTY_FILTER])
         addBreakdown(PRODUCT_A_BREAKDOWN)
     }, [setTopCustomersDisplayMode, setRevenueAnalyticsFilters, addBreakdown])
+
+    return <App />
+}
+
+export function RevenueAnalyticsDashboardAreaMode(): JSX.Element {
+    const { setInsightsDisplayMode, addBreakdown } = useActions(revenueAnalyticsLogic)
+
+    useEffect(() => {
+        setInsightsDisplayMode('area')
+        addBreakdown(PRODUCT_A_BREAKDOWN)
+    }, [setInsightsDisplayMode, addBreakdown])
+
+    return <App />
+}
+
+export function RevenueAnalyticsDashboardBarMode(): JSX.Element {
+    const { setInsightsDisplayMode, addBreakdown } = useActions(revenueAnalyticsLogic)
+
+    useEffect(() => {
+        setInsightsDisplayMode('bar')
+        addBreakdown(PRODUCT_A_BREAKDOWN)
+    }, [setInsightsDisplayMode, addBreakdown])
 
     return <App />
 }
