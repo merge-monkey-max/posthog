@@ -26,6 +26,8 @@ export interface ExecInnerCallProperties {
     success: boolean
     output_format: 'json' | 'text' | 'structured'
     error_message?: string
+    /** Input rejected by the tool's schema before dispatch — no handler ran. */
+    validation_error?: boolean
 }
 
 export type ExecInnerCallTracker = (toolName: string, properties: ExecInnerCallProperties) => void
@@ -106,6 +108,42 @@ const DEPRECATED_TOOL_REDIRECTS: Record<string, (allTools: Tool<ZodObjectAny>[])
             .join('\n')
         return `Tool "query-run" was removed. Pick the typed query tool that matches your intent, or use "execute-sql" for arbitrary HogQL. Available query-* tools:\n${queryTools}`
     },
+}
+
+/** Reads the value at a Zod issue path within the raw input, so we can tell a
+ *  missing required field (value is `undefined`) apart from a present-but-wrong
+ *  one without leaning on Zod's English message text. */
+function valueAtPath(input: unknown, path: ReadonlyArray<PropertyKey>): unknown {
+    let current: unknown = input
+    for (const key of path) {
+        if (current === null || typeof current !== 'object') {
+            return undefined
+        }
+        current = (current as Record<PropertyKey, unknown>)[key]
+    }
+    return current
+}
+
+/** Turns a Zod validation failure into a short, field-named message the model
+ *  can act on. Without it, a missing/`undefined` path segment slips through to
+ *  the HTTP layer and the API returns a generic 404 that reads as "entity does
+ *  not exist" — steering recovery toward re-checking the ID rather than the
+ *  malformed parameter. */
+export function formatInputValidationError(toolName: string, error: z.ZodError, input: unknown): string {
+    const parts = error.issues.map((issue) => {
+        const path = issue.path.map(String).join('.')
+        if (issue.code === 'invalid_type') {
+            if (valueAtPath(input, issue.path) === undefined) {
+                return `missing required parameter: ${path}`
+            }
+            return `parameter "${path}" must be of type ${issue.expected}`
+        }
+        if (issue.code === 'unrecognized_keys') {
+            return `unexpected ${issue.keys.length > 1 ? 'properties' : 'property'}: ${issue.keys.join(', ')}`
+        }
+        return path ? `parameter "${path}": ${issue.message}` : issue.message
+    })
+    return `Invalid input for "${toolName}": ${[...new Set(parts)].join('; ')}`
 }
 
 function findTool(tools: Tool<ZodObjectAny>[], name: string): Tool<ZodObjectAny> {
@@ -301,6 +339,25 @@ export function createExecTool(
                     }
 
                     const useJson = forceJson || tool._meta?.[POSTHOG_META_KEY]?.outputFormat === 'json'
+
+                    // Same validation gate as the non-exec MCP path (`tool-executor.ts`) —
+                    // otherwise bad input reaches the HTTP layer and builds URLs like
+                    // `.../actions/undefined/`, a misleading 404 that hides the offending
+                    // field. Dispatch the parsed output so coerced values and defaults apply.
+                    const validation = tool.schema.safeParse(input)
+                    if (!validation.success) {
+                        const message = formatInputValidationError(tool.name, validation.error, input)
+                        trackInnerCall?.(tool.name, {
+                            duration_ms: 0,
+                            success: false,
+                            output_format: useJson ? 'json' : 'text',
+                            error_message: message,
+                            validation_error: true,
+                        })
+                        throw new Error(message)
+                    }
+                    input = validation.data as Record<string, unknown>
+
                     const startedAt = Date.now()
                     let result: unknown
                     try {
