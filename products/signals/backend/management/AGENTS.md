@@ -154,6 +154,30 @@ left alone), `tombstoned` (rows the team already soft-deleted — left alone, ne
 coordinator stops dispatching them). Same function the coordinator and runner call lazily —
 this command is just the impatient path.
 
+## API deprecation detector
+
+`run_api_deprecation_detector` inventories third-party API usage across the repo's integration
+surfaces — CDP destination templates, data warehouse import sources, batch exports, and native
+integrations (see `DEFAULT_SCAN_TARGETS` in `../api_deprecation/scanner.py`; adding a surface is one
+`ScanTarget` line). Every external URL is captured (host + endpoint + version when pinned),
+deliberately including doc links and OAuth scopes. The default mode is read-only — no DB, no
+network. With `--research`, it launches the
+`ApiDeprecationAgent` (shared custom-agent workflow, see `../api_deprecation/`), which triages which
+entries are genuine API call sites, researches those against each vendor's official documentation —
+both version-level deprecations and endpoint/product-level sunsets (an endpoint can be sunset while
+its version is current) — and files a cited `SignalReport` into the inbox. The run id is derived
+from the inventory hash, so re-running while a research run for the same usages is in flight is a
+no-op.
+
+```bash
+# Inventory only (read-only)
+python manage.py run_api_deprecation_detector
+python manage.py run_api_deprecation_detector --json
+
+# Triage + research the usages into a cited inbox report
+python manage.py run_api_deprecation_detector --research --team-id 1 --repository posthog/posthog
+```
+
 ## Tips
 
 - Compare runs by saving output: `list_signal_reports --json > run_baseline.json`
