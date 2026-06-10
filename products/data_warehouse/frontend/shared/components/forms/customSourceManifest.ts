@@ -98,6 +98,11 @@ export interface StreamForm {
     parent_resolve_field: string
     parent_path_param: string
     include_from_parent: string
+    // Raw-authored `endpoint.params` entries the builder has no UI for (static
+    // query params, the engine's incremental specs, extra resolve params).
+    // Carried verbatim through parse → build so editing a stream in the builder
+    // never silently drops a query param the manifest author wrote by hand.
+    passthrough_params: Record<string, unknown>
 }
 
 export interface ManifestState {
@@ -123,6 +128,17 @@ export function emptyHeader(): HeaderEntry {
     return { id: nextHeaderId(), key: '', value: '' }
 }
 
+// The cleared (top-level) state of every parent-dependency field. Single
+// source for the three places that reset a dependency — emptyStream, removing
+// a parent stream, and the builder's "None" selection — so a new parent field
+// only needs a default here.
+export const EMPTY_PARENT_FIELDS = {
+    parent_stream: '',
+    parent_resolve_field: '',
+    parent_path_param: '',
+    include_from_parent: '',
+} satisfies Partial<StreamForm>
+
 export function emptyStream(): StreamForm {
     return {
         id: nextStreamId(),
@@ -138,10 +154,8 @@ export function emptyStream(): StreamForm {
         cursor_type: 'datetime',
         start_param: '',
         datetime_format: '',
-        parent_stream: '',
-        parent_resolve_field: '',
-        parent_path_param: '',
-        include_from_parent: '',
+        passthrough_params: {},
+        ...EMPTY_PARENT_FIELDS,
     }
 }
 
@@ -150,6 +164,54 @@ function splitCsv(value: string): string[] {
         .split(',')
         .map((part) => part.trim())
         .filter(Boolean)
+}
+
+/**
+ * Names of the streams that `streams[index]` may depend on: named, not itself,
+ * and top-level — nesting is capped at one level (a stream that already has a
+ * parent can't be a parent itself), mirroring the backend validation. This also
+ * makes cycles structurally impossible to build in the UI.
+ */
+export function eligibleParentStreams(streams: StreamForm[], index: number): string[] {
+    return streams
+        .filter(
+            (other, otherIndex) =>
+                otherIndex !== index && other.name.trim().length > 0 && other.parent_stream.trim().length === 0
+        )
+        .map((other) => other.name)
+}
+
+/**
+ * Applies a patch to one stream. Renaming a stream follows through to children
+ * that reference it via `parent_stream` — otherwise their dependency would
+ * dangle silently and only fail at save time.
+ */
+export function updateStreamInList(streams: StreamForm[], index: number, patch: Partial<StreamForm>): StreamForm[] {
+    const oldName = streams[index]?.name
+    const updated = streams.map((stream, i) => (i === index ? { ...stream, ...patch } : stream))
+    const newName = patch.name
+    if (newName === undefined || !oldName || newName === oldName) {
+        return updated
+    }
+    return updated.map((stream, i) =>
+        i !== index && stream.parent_stream === oldName ? { ...stream, parent_stream: newName } : stream
+    )
+}
+
+/**
+ * Removes a stream. Children that depended on it have the parent dependency
+ * cleared (back to top-level) so they don't reference a stream that no longer
+ * exists.
+ */
+export function removeStreamFromList(streams: StreamForm[], index: number): StreamForm[] {
+    const removedName = streams[index]?.name
+    const remaining = streams.filter((_, i) => i !== index)
+    if (!removedName || remaining.some((stream) => stream.name === removedName)) {
+        return remaining
+    }
+    return remaining.map((stream) =>
+        stream.parent_stream === removedName ? { ...stream, ...EMPTY_PARENT_FIELDS } : stream
+    )
 }
 
 export function defaultState(): ManifestState {
@@ -231,18 +293,23 @@ export function buildManifest(state: ManifestState): Record<string, unknown> {
             endpoint.incremental = incremental
         }
         // Fan-out: bind the parent's field into the path placeholder via a
-        // `resolve` param. The REST engine fetches the parent first, then calls
-        // this stream once per parent row. Only emitted when all three pieces are
-        // present — a half-filled dependency would produce an invalid manifest.
+        // `resolve` param, merged onto the raw-authored params the builder has
+        // no UI for. The dependency is emitted whenever a parent is selected,
+        // even half-filled: an incomplete dependency must fail backend validation
+        // loudly (the builder UI flags the missing pieces inline) rather than be
+        // silently dropped — that would sync this stream as an unrelated
+        // top-level endpoint.
         const parentStream = stream.parent_stream.trim()
-        const pathParam = stream.parent_path_param.trim()
-        const parentField = stream.parent_resolve_field.trim()
-        const hasParent = Boolean(parentStream && pathParam && parentField)
-        if (hasParent) {
-            endpoint.params = {
-                ...(endpoint.params as Record<string, unknown> | undefined),
-                [pathParam]: { type: 'resolve', resource: parentStream, field: parentField },
+        const params: Record<string, unknown> = { ...stream.passthrough_params }
+        if (parentStream) {
+            params[stream.parent_path_param.trim()] = {
+                type: 'resolve',
+                resource: parentStream,
+                field: stream.parent_resolve_field.trim(),
             }
+        }
+        if (Object.keys(params).length > 0) {
+            endpoint.params = params
         }
         const primaryKeys = splitCsv(stream.primary_key)
         const resource: Record<string, unknown> = {
@@ -253,7 +320,7 @@ export function buildManifest(state: ManifestState): Record<string, unknown> {
             endpoint,
         }
         const includeFromParent = splitCsv(stream.include_from_parent)
-        if (hasParent && includeFromParent.length > 0) {
+        if (parentStream && includeFromParent.length > 0) {
             resource.include_from_parent = includeFromParent
         }
         // sort_mode only affects incremental resume safety. Emit only when the
@@ -390,17 +457,22 @@ function parseStream(resource: unknown): StreamForm {
     const primaryKey = r.primary_key
     // Recover a fan-out dependency from the first `resolve` param: its key is the
     // path placeholder, and it names the parent stream + the parent field bound in.
+    // Every other params entry (static query params, incremental specs, extra
+    // resolve params on a malformed manifest) is preserved verbatim so a builder
+    // edit can't silently drop it.
     const params = asObject(endpoint.params)
     let parentStream = ''
     let parentResolveField = ''
     let parentPathParam = ''
+    const passthroughParams: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(params)) {
         const spec = asObject(value)
-        if (spec.type === 'resolve') {
+        if (spec.type === 'resolve' && !parentPathParam) {
             parentPathParam = key
             parentStream = asString(spec.resource)
             parentResolveField = asString(spec.field)
-            break
+        } else {
+            passthroughParams[key] = value
         }
     }
     const includeFromParent = Array.isArray(r.include_from_parent)
@@ -424,5 +496,6 @@ function parseStream(resource: unknown): StreamForm {
         parent_resolve_field: parentResolveField,
         parent_path_param: parentPathParam,
         include_from_parent: includeFromParent,
+        passthrough_params: passthroughParams,
     }
 }

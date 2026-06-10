@@ -13,6 +13,8 @@ import {
     type AuthType,
     CURSOR_TYPES,
     type CursorType,
+    eligibleParentStreams,
+    EMPTY_PARENT_FIELDS,
     type HeaderEntry,
     type ManifestState,
     type Paginator,
@@ -133,9 +135,7 @@ export function CustomSourceManifestBuilder({
                         index={index}
                         stream={stream}
                         canRemove={manifestState.streams.length > 1}
-                        parentOptions={manifestState.streams
-                            .filter((other, otherIndex) => otherIndex !== index && other.name.trim().length > 0)
-                            .map((other) => ({ value: other.name, label: other.name }))}
+                        parentOptions={eligibleParentStreams(manifestState.streams, index)}
                         onUpdate={(patch) => updateStream(index, patch)}
                         onUpdatePaginator={(paginator) => updatePaginator(index, paginator)}
                         onRemove={() => removeStream(index)}
@@ -303,7 +303,7 @@ function StreamCard({
     index: number
     stream: StreamForm
     canRemove: boolean
-    parentOptions: { value: string; label: string }[]
+    parentOptions: string[]
     onUpdate: (patch: Partial<StreamForm>) => void
     onUpdatePaginator: (paginator: Paginator) => void
     onRemove: () => void
@@ -364,7 +364,13 @@ function StreamCard({
                     <code>items</code>, <code>results.data</code>).
                 </p>
             </LemonField.Pure>
-            <ParentSection stream={stream} parentOptions={parentOptions} onUpdate={onUpdate} />
+            {/* Only show the dependency section when there's an eligible parent to
+                pick, or an existing dependency to edit / warn about (a stale parent
+                from raw-authored JSON still needs its warning). A single-stream
+                manifest has neither, so the section would just be an inert box. */}
+            {(parentOptions.length > 0 || stream.parent_stream.trim().length > 0) && (
+                <ParentSection stream={stream} parentOptions={parentOptions} onUpdate={onUpdate} />
+            )}
             <PaginatorSection paginator={stream.paginator} onUpdate={onUpdatePaginator} />
             <IncrementalSection stream={stream} onUpdate={onUpdate} />
         </div>
@@ -377,11 +383,16 @@ function ParentSection({
     onUpdate,
 }: {
     stream: StreamForm
-    parentOptions: { value: string; label: string }[]
+    parentOptions: string[]
     onUpdate: (patch: Partial<StreamForm>) => void
 }): JSX.Element {
     const hasParent = stream.parent_stream.trim().length > 0
     const pathParam = stream.parent_path_param.trim()
+    const parentField = stream.parent_resolve_field.trim()
+    // A parent name can go stale when the manifest was authored elsewhere (raw
+    // JSON) — the select would render the raw value with no visible error, and
+    // saving fails with an engine message that doesn't point here.
+    const parentMissing = hasParent && !parentOptions.includes(stream.parent_stream)
     // The REST engine can only inject a resolved value into the URL path, so the
     // path must contain the placeholder — warn early instead of failing at sync.
     const pathMissingPlaceholder = hasParent && pathParam.length > 0 && !stream.path.includes(`{${pathParam}}`)
@@ -391,16 +402,12 @@ function ParentSection({
                 <LemonSelect
                     value={hasParent ? stream.parent_stream : ''}
                     onChange={(value) =>
-                        value
-                            ? onUpdate({ parent_stream: value })
-                            : onUpdate({
-                                  parent_stream: '',
-                                  parent_resolve_field: '',
-                                  parent_path_param: '',
-                                  include_from_parent: '',
-                              })
+                        value ? onUpdate({ parent_stream: value }) : onUpdate({ ...EMPTY_PARENT_FIELDS })
                     }
-                    options={[{ value: '', label: 'None (top-level stream)' }, ...parentOptions]}
+                    options={[
+                        { value: '', label: 'None (top-level stream)' },
+                        ...parentOptions.map((name) => ({ value: name, label: name })),
+                    ]}
                 />
             </LemonField.Pure>
             {hasParent && (
@@ -426,12 +433,6 @@ function ParentSection({
                             />
                         </LemonField.Pure>
                     </div>
-                    {pathMissingPlaceholder && (
-                        <p className="m-0 text-xs text-danger">
-                            Add <code>{`{${pathParam}}`}</code> to the path above — the parent field is injected there,
-                            and the sync fails without it.
-                        </p>
-                    )}
                     <LemonField.Pure label="Include parent fields">
                         <LemonInput
                             placeholder="id, name"
@@ -445,6 +446,35 @@ function ParentSection({
                     </LemonField.Pure>
                 </>
             )}
+            {/* One persistently-mounted live region so screen readers announce
+                validation messages as they appear — a region that enters the DOM
+                already populated (e.g. mounted inside the hasParent gate) is
+                skipped by several readers. empty:hidden keeps it from adding
+                spacing when there's nothing to say. */}
+            <div aria-live="polite" className="empty:hidden space-y-2">
+                {parentMissing && (
+                    <p className="m-0 text-xs text-danger">
+                        Stream <code>{stream.parent_stream}</code> doesn't exist or can't be this stream's parent — pick
+                        another parent or set to none.
+                    </p>
+                )}
+                {hasParent && !parentField && (
+                    <p className="m-0 text-xs text-danger">
+                        Set the parent field — the dependency is incomplete without it and saving fails.
+                    </p>
+                )}
+                {hasParent && !pathParam && (
+                    <p className="m-0 text-xs text-danger">
+                        Set the path placeholder — the dependency is incomplete without it and saving fails.
+                    </p>
+                )}
+                {pathMissingPlaceholder && (
+                    <p className="m-0 text-xs text-danger">
+                        Add <code>{`{${pathParam}}`}</code> to the path above — the parent field is injected there, and
+                        the sync fails without it.
+                    </p>
+                )}
+            </div>
         </div>
     )
 }
@@ -626,6 +656,11 @@ function IncrementalSection({
                                 value={stream.sort_mode}
                                 onChange={(value) => onUpdate({ sort_mode: value as SortMode })}
                                 options={SORT_MODE_OPTIONS}
+                                disabledReason={
+                                    stream.parent_stream.trim()
+                                        ? 'Streams with a parent always defer the incremental cursor commit to the end of the run — rows arrive grouped by parent, not in cursor order.'
+                                        : undefined
+                                }
                             />
                         </LemonField.Pure>
                     </div>
