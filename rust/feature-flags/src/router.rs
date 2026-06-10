@@ -39,12 +39,14 @@ use crate::{
         endpoint, flag_definitions,
         flag_definitions_rate_limiter::FlagDefinitionsRateLimiter,
         flags_rate_limiter::{FlagsRateLimiter, IpRateLimiter},
+        remote_config,
     },
     cohorts::{cohort_cache_manager::CohortCacheManager, membership::CohortMembershipProvider},
     config::{Config, ServiceMode, TeamIdCollection},
     flags::{
         flag_definitions_cache::FlagDefinitionsCache,
         flag_group_type_mapping::GroupTypeCacheManager,
+        flag_payload_decryptor::{FlagPayloadDecryptor, FlagPayloadDecryptorError},
     },
     handler::body_logger::BodyLogger,
     metrics::{
@@ -52,6 +54,8 @@ use crate::{
         consts::{
             FLAG_DEFINITIONS_RATE_LIMITED_COUNTER, FLAG_DEFINITIONS_RATE_LIMIT_BYPASSED_COUNTER,
             FLAG_DEFINITIONS_REQUESTS_COUNTER, FLAG_REQUEST_TIMEOUT_COUNTER,
+            REMOTE_CONFIG_RATE_LIMITED_COUNTER, REMOTE_CONFIG_RATE_LIMIT_BYPASSED_COUNTER,
+            REMOTE_CONFIG_REQUESTS_COUNTER,
         },
         utils::team_id_label_filter,
     },
@@ -77,6 +81,9 @@ pub struct State {
     pub session_replay_billing_limiter: SessionReplayLimiter,
     pub cookieless_manager: Arc<CookielessManager>,
     pub(crate) flag_definitions_limiter: FlagDefinitionsRateLimiter,
+    /// Per-team limiter for the remote_config endpoint (mirrors Django's
+    /// RemoteConfigThrottle). Separate budget from flag definitions.
+    pub(crate) remote_config_limiter: FlagDefinitionsRateLimiter,
     pub config: Config,
     pub(crate) flags_rate_limiter: FlagsRateLimiter,
     pub(crate) ip_rate_limiter: IpRateLimiter,
@@ -111,6 +118,10 @@ pub struct State {
     /// Per-team request/response body logging for `/flags`. Refreshed
     /// every ~60s from `posthog_instancesetting`.
     pub body_logger: Arc<BodyLogger>,
+    /// Decrypts encrypted remote-config flag payloads. `None` when no keys are
+    /// configured (e.g. local dev without FLAGS_SECRET_KEYS/SECRET_KEY); in that
+    /// case encrypted payloads cannot be served and the handler errors.
+    pub flag_payload_decryptor: Option<FlagPayloadDecryptor>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -148,6 +159,17 @@ pub fn router(
         FLAG_DEFINITIONS_RATE_LIMIT_BYPASSED_COUNTER,
     )
     .expect("Failed to initialize flag definitions rate limiter");
+
+    // Per-team limiter for the remote_config endpoint (mirrors Django's RemoteConfigThrottle).
+    let remote_config_limiter = FlagDefinitionsRateLimiter::new(
+        config.remote_config_default_rate_per_minute,
+        config.remote_config_rate_limits.0.clone(),
+        config.rate_limiting_allow_list_teams.0.clone(),
+        REMOTE_CONFIG_REQUESTS_COUNTER,
+        REMOTE_CONFIG_RATE_LIMITED_COUNTER,
+        REMOTE_CONFIG_RATE_LIMIT_BYPASSED_COUNTER,
+    )
+    .expect("Failed to initialize remote config rate limiter");
 
     // Initialize token-based rate limiter.
     // Both modes use the same thresholds (warn at ratio of enforce capacity).
@@ -214,6 +236,23 @@ pub fn router(
         .clone()
         .spawn_refresh_task(database_pools.non_persons_reader.clone());
 
+    // Build the remote-config payload decryptor from FLAGS_SECRET_KEYS (or SECRET_KEY
+    // fallback). Malformed keys fail boot loudly (the documented prep trap); a fully
+    // empty config is tolerated (local dev) — encrypted payloads just can't be served.
+    let flag_payload_decryptor = match FlagPayloadDecryptor::from_config(
+        &config.flags_secret_keys,
+        &config.secret_key,
+    ) {
+        Ok(d) => Some(d),
+        Err(FlagPayloadDecryptorError::NoKeys) => {
+            tracing::warn!(
+                    "No FLAGS_SECRET_KEYS or SECRET_KEY configured; encrypted remote config payloads cannot be decrypted"
+                );
+            None
+        }
+        Err(e) => panic!("Invalid FLAGS_SECRET_KEYS configuration: {e}"),
+    };
+
     let state = State {
         redis_client,
         dedicated_redis_client,
@@ -226,6 +265,7 @@ pub fn router(
         session_replay_billing_limiter,
         cookieless_manager,
         flag_definitions_limiter,
+        remote_config_limiter,
         config: config.clone(),
         flags_rate_limiter,
         ip_rate_limiter,
@@ -240,6 +280,7 @@ pub fn router(
         auth_token_cache,
         billing_aggregator,
         body_logger,
+        flag_payload_decryptor,
     };
 
     // Very permissive CORS policy, as old SDK versions
@@ -322,6 +363,16 @@ pub fn router(
             .route(
                 "/api/feature_flag/local_evaluation/",
                 any(flag_definitions::flags_definitions),
+            )
+            // Alias for Django's remote_config endpoint — Contour routes to Rust
+            // without path rewriting (same pattern as local_evaluation).
+            .route(
+                "/api/projects/:project_id/feature_flags/:key/remote_config",
+                any(remote_config::remote_config),
+            )
+            .route(
+                "/api/projects/:project_id/feature_flags/:key/remote_config/",
+                any(remote_config::remote_config),
             );
     }
 
