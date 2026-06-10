@@ -1,8 +1,225 @@
-use cymbal_proto::cymbal::resolution::v1::{
-    resolve_outcome, Accepted, Done, Error, ErrorKind, LoadEvent, ResolveItem, ResolveOutcome,
-    Retry, SubscribeRequest,
+use cymbal_proto::cymbal::{
+    process::v1::{
+        process_outcome, ProcessBatchRequest, ProcessBatchResponse, ProcessDone, ProcessDrop,
+        ProcessDropReason, ProcessError, ProcessErrorKind, ProcessItem, ProcessOutcome,
+        ServiceState, SubscribeRequest as ProcessSubscribeRequest,
+    },
+    resolution::v1::{
+        resolve_outcome, Accepted, Done, Error, ErrorKind, LoadEvent, ResolveItem, ResolveOutcome,
+        Retry, SubscribeRequest as ResolutionSubscribeRequest,
+    },
 };
 use prost::Message;
+
+#[test]
+fn process_item_serializes_canonical_event_with_opaque_id() {
+    let item = ProcessItem {
+        id: "caller-1".to_string(),
+        event_json: br#"{"uuid":"0198f1d7-26fb-7f17-9b75-4377002fe472","event":"$exception","team_id":42,"timestamp":"2026-01-01T00:00:00Z","properties":{"$exception_list":[]}}"#.to_vec(),
+        timeout_ms: Some(1_500),
+    };
+
+    let decoded = ProcessItem::decode(item.encode_to_vec().as_slice()).unwrap();
+
+    assert_eq!(decoded.id, "caller-1");
+    assert_eq!(
+        decoded.event_json,
+        br#"{"uuid":"0198f1d7-26fb-7f17-9b75-4377002fe472","event":"$exception","team_id":42,"timestamp":"2026-01-01T00:00:00Z","properties":{"$exception_list":[]}}"#
+    );
+    assert_eq!(decoded.timeout_ms, Some(1_500));
+}
+
+#[test]
+fn process_outcome_carries_exactly_one_terminal_variant() {
+    let outcomes = [
+        ProcessOutcome {
+            id: "done-1".to_string(),
+            result: Some(process_outcome::Result::Done(ProcessDone {
+                processed_event_json: br#"{"event":"$exception","properties":{"resolved":true}}"#
+                    .to_vec(),
+            })),
+        },
+        ProcessOutcome {
+            id: "drop-1".to_string(),
+            result: Some(process_outcome::Result::Drop(ProcessDrop {
+                reason: ProcessDropReason::SuppressionRule as i32,
+            })),
+        },
+        ProcessOutcome {
+            id: "error-1".to_string(),
+            result: Some(process_outcome::Result::Error(ProcessError {
+                kind: ProcessErrorKind::InvalidPayload as i32,
+                retryable: false,
+                retry_after_ms: 0,
+                message: "event_json could not be decoded".to_string(),
+                details_json: b"{}".to_vec(),
+            })),
+        },
+    ];
+
+    let decoded: Vec<ProcessOutcome> = outcomes
+        .iter()
+        .map(|outcome| ProcessOutcome::decode(outcome.encode_to_vec().as_slice()).unwrap())
+        .collect();
+
+    assert!(matches!(
+        decoded[0].result,
+        Some(process_outcome::Result::Done(_))
+    ));
+    assert!(matches!(
+        decoded[1].result,
+        Some(process_outcome::Result::Drop(ProcessDrop {
+            reason,
+        })) if reason == ProcessDropReason::SuppressionRule as i32
+    ));
+    assert!(matches!(
+        decoded[2].result,
+        Some(process_outcome::Result::Error(ProcessError {
+            kind,
+            retryable: false,
+            ..
+        })) if kind == ProcessErrorKind::InvalidPayload as i32
+    ));
+}
+
+#[test]
+fn process_enums_keep_initial_wire_values() {
+    assert_eq!(ProcessDropReason::SuppressedIssue as i32, 1);
+    assert_eq!(ProcessDropReason::SuppressionRule as i32, 2);
+    assert_eq!(ProcessErrorKind::InvalidPayload as i32, 1);
+    assert_eq!(ProcessErrorKind::ProcessingFailed as i32, 2);
+    assert_eq!(ProcessErrorKind::Timeout as i32, 3);
+    assert_eq!(ProcessErrorKind::DependencyUnavailable as i32, 4);
+    assert_eq!(ProcessErrorKind::Internal as i32, 5);
+    assert_eq!(ProcessErrorKind::Overloaded as i32, 6);
+    assert_eq!(ProcessErrorKind::Unimplemented as i32, 7);
+}
+
+#[test]
+fn process_contract_allows_duplicate_ids() {
+    let items = [
+        ProcessItem {
+            id: "duplicate".to_string(),
+            event_json: br#"{"event":"$exception","properties":{}}"#.to_vec(),
+            timeout_ms: Some(100),
+        },
+        ProcessItem {
+            id: "duplicate".to_string(),
+            event_json: br#"{"event":"$exception","properties":{"second":true}}"#.to_vec(),
+            timeout_ms: Some(200),
+        },
+    ];
+
+    let decoded: Vec<ProcessItem> = items
+        .iter()
+        .map(|item| ProcessItem::decode(item.encode_to_vec().as_slice()).unwrap())
+        .collect();
+
+    assert_eq!(decoded[0].id, "duplicate");
+    assert_eq!(decoded[1].id, "duplicate");
+    assert_ne!(decoded[0].event_json, decoded[1].event_json);
+    assert_eq!(decoded[0].timeout_ms, Some(100));
+    assert_eq!(decoded[1].timeout_ms, Some(200));
+}
+
+#[test]
+fn process_error_round_trips_retry_after_hint() {
+    let outcome = ProcessOutcome {
+        id: "retryable-1".to_string(),
+        result: Some(process_outcome::Result::Error(ProcessError {
+            kind: ProcessErrorKind::DependencyUnavailable as i32,
+            retryable: true,
+            retry_after_ms: 250,
+            message: "dependency unavailable".to_string(),
+            details_json: br#"{"safe":true}"#.to_vec(),
+        })),
+    };
+
+    let decoded = ProcessOutcome::decode(outcome.encode_to_vec().as_slice()).unwrap();
+
+    assert!(matches!(
+        decoded.result,
+        Some(process_outcome::Result::Error(ProcessError {
+            kind,
+            retryable: true,
+            retry_after_ms: 250,
+            ..
+        })) if kind == ProcessErrorKind::DependencyUnavailable as i32
+    ));
+}
+
+#[test]
+fn process_batch_preserves_input_order_contract() {
+    let request = ProcessBatchRequest {
+        items: vec![
+            ProcessItem {
+                id: "first".to_string(),
+                event_json: br#"{"event":"$exception","properties":{"first":true}}"#.to_vec(),
+                timeout_ms: Some(1_000),
+            },
+            ProcessItem {
+                id: "second".to_string(),
+                event_json: br#"{"event":"$exception","properties":{"second":true}}"#.to_vec(),
+                timeout_ms: Some(2_000),
+            },
+        ],
+        timeout_ms: Some(3_000),
+    };
+    let response = ProcessBatchResponse {
+        outcomes: vec![
+            ProcessOutcome {
+                id: "first".to_string(),
+                result: Some(process_outcome::Result::Done(ProcessDone {
+                    processed_event_json: br#"{"properties":{"first":true}}"#.to_vec(),
+                })),
+            },
+            ProcessOutcome {
+                id: "second".to_string(),
+                result: Some(process_outcome::Result::Drop(ProcessDrop {
+                    reason: ProcessDropReason::SuppressedIssue as i32,
+                })),
+            },
+        ],
+    };
+
+    let decoded_request = ProcessBatchRequest::decode(request.encode_to_vec().as_slice()).unwrap();
+    let decoded_response =
+        ProcessBatchResponse::decode(response.encode_to_vec().as_slice()).unwrap();
+
+    assert_eq!(decoded_request.timeout_ms, Some(3_000));
+    assert_eq!(decoded_request.items[0].id, "first");
+    assert_eq!(decoded_request.items[0].timeout_ms, Some(1_000));
+    assert_eq!(decoded_request.items[1].id, "second");
+    assert_eq!(decoded_request.items[1].timeout_ms, Some(2_000));
+    assert_eq!(decoded_response.outcomes[0].id, "first");
+    assert_eq!(decoded_response.outcomes[1].id, "second");
+}
+
+#[test]
+fn process_subscribe_reports_service_state() {
+    let request = ProcessSubscribeRequest {
+        subscriber_id: "node/error-tracking-1".to_string(),
+        tick_hint_ms: 500,
+    };
+    let state = ServiceState {
+        service_instance_id: "cymbal/pod-1".to_string(),
+        draining: false,
+        healthy: true,
+        sequence: 3,
+        message: "ready".to_string(),
+    };
+
+    let decoded_request =
+        ProcessSubscribeRequest::decode(request.encode_to_vec().as_slice()).unwrap();
+    let decoded_state = ServiceState::decode(state.encode_to_vec().as_slice()).unwrap();
+
+    assert_eq!(decoded_request.subscriber_id, "node/error-tracking-1");
+    assert_eq!(decoded_request.tick_hint_ms, 500);
+    assert_eq!(decoded_state.service_instance_id, "cymbal/pod-1");
+    assert!(!decoded_state.draining);
+    assert!(decoded_state.healthy);
+    assert_eq!(decoded_state.sequence, 3);
+}
 
 #[test]
 fn resolve_item_serializes_exception_payload_with_correlation_id_and_deadline() {
@@ -101,12 +318,12 @@ fn resolve_outcome_echoes_id_and_carries_done_error_or_retry() {
 
 #[test]
 fn subscribe_request_round_trips_caller_hint_and_identity() {
-    let request = SubscribeRequest {
+    let request = ResolutionSubscribeRequest {
         subscriber_id: "cymbal/pod-1".to_string(),
         tick_hint_ms: 500,
     };
 
-    let decoded = SubscribeRequest::decode(request.encode_to_vec().as_slice()).unwrap();
+    let decoded = ResolutionSubscribeRequest::decode(request.encode_to_vec().as_slice()).unwrap();
 
     assert_eq!(decoded.subscriber_id, "cymbal/pod-1");
     assert_eq!(decoded.tick_hint_ms, 500);
