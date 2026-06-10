@@ -73,6 +73,22 @@ class TestQueryStatusManager(SimpleTestCase):
         self.query_status.expiration_time = None  # We don't care about expiration time in this test
         self.assertEqual(self.manager.get_query_status(True), self.query_status)
 
+    @parameterized.expand(
+        [
+            ("results_stored", True, True),
+            ("no_results", False, False),
+        ]
+    )
+    def test_has_results(self, _name, store_results, expected):
+        if store_results:
+            self.manager.store_query_status(self.query_status)
+        self.assertEqual(self.manager.has_results(), expected)
+
+    def test_has_results_degrades_to_false_on_redis_failure(self):
+        # A transient Redis failure must not propagate out of the enqueue path — treat as a cache miss.
+        with patch.object(self.manager.redis_client, "exists", side_effect=ConnectionError("boom")):
+            self.assertFalse(self.manager.has_results())
+
     def test_update_clickhouse_query_progresses(self):
         self.manager.store_query_status(self.query_status)
 
