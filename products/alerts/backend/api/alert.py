@@ -528,15 +528,16 @@ class AlertSerializer(serializers.ModelSerializer):
     def _insight_alert_flag_enabled(self, flag: str) -> bool:
         # Scope the flag to the alert's organization (via team scope), not the user's current
         # organization — otherwise a user in multiple orgs could flip their current org to a
-        # flag-on org and create an alert in a team where the flag is disabled.
+        # flag-on org and create an alert in a team where the flag is disabled. get_organization is
+        # always injected by TeamAndOrgViewSetMixin; access it unconditionally so the org-scoping
+        # invariant can't silently degrade to an unscoped check.
         user = self.context["request"].user
-        get_organization = self.context.get("get_organization")
-        org = get_organization() if get_organization else None
+        org = self.context["get_organization"]()
         return bool(
             posthoganalytics.feature_enabled(
                 flag,
                 str(user.distinct_id),
-                groups={"organization": str(org.id)} if org else {},
+                groups={"organization": str(org.id)},
             )
         )
 
