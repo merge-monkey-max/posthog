@@ -85,6 +85,12 @@ impl Event {
     pub fn uuid(&self) -> &str {
         self.uuid.trim()
     }
+
+    /// Trimmed distinct_id. Prefer over direct field access so padded IDs
+    /// resolve to the same person.
+    pub fn distinct_id(&self) -> &str {
+        self.distinct_id.trim()
+    }
 }
 
 #[derive(Debug)]
@@ -156,7 +162,7 @@ impl SinkEvent for WrappedEvent {
 
         CapturedEventHeaders {
             token: Some(ctx.api_token.clone()),
-            distinct_id: Some(self.event.distinct_id.clone()),
+            distinct_id: Some(self.event.distinct_id().to_owned()),
             session_id: self.event.session_id.clone(),
             timestamp: self
                 .adjusted_timestamp
@@ -190,17 +196,17 @@ impl SinkEvent for WrappedEvent {
                 let _ = write!(buf, "{}:{}", ctx.api_token, ctx.client_ip);
             }
             (false, _) => {
-                let _ = write!(buf, "{}:{}", ctx.api_token, self.event.distinct_id);
+                let _ = write!(buf, "{}:{}", ctx.api_token, self.event.distinct_id());
             }
         }
     }
 
     fn serialize_into(&self, ctx: &Context, buf: &mut String) -> anyhow::Result<()> {
-        let spliced = self.build_spliced_properties()?;
+        let spliced = self.build_spliced_properties(ctx)?;
         let properties: &RawValue = spliced.as_deref().unwrap_or(&self.event.properties);
         let ingestion_data = IngestionData {
             event: &self.event.event,
-            distinct_id: Some(&self.event.distinct_id),
+            distinct_id: Some(self.event.distinct_id()),
             uuid: Some(self.uuid),
             properties,
             timestamp: Some(&self.event.timestamp),
@@ -223,7 +229,7 @@ impl SinkEvent for WrappedEvent {
             .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
         let ie = IngestionEvent {
             uuid: self.uuid,
-            distinct_id: &self.event.distinct_id,
+            distinct_id: self.event.distinct_id(),
             ip: ip_ref,
             data: &data,
             now: &now,
@@ -243,7 +249,7 @@ impl SinkEvent for WrappedEvent {
 
 impl WrappedEvent {
     #[allow(unused_assignments)]
-    fn build_property_injections(&self) -> anyhow::Result<String> {
+    fn build_property_injections(&self, ctx: &Context) -> anyhow::Result<String> {
         let mut buf = String::with_capacity(256);
         let mut first = true;
 
@@ -280,13 +286,23 @@ impl WrappedEvent {
             inject!(buf, first, "$process_person_profile", &ppp);
         }
 
+        // Materialize $lib/$lib_version from the required PostHog-Sdk-Info
+        // header — the canonical v1 SDK identity. Appended after client keys,
+        // so the header wins under last-key-wins parsing (same duplicate-key
+        // semantics as the injections above). Unusable headers inject nothing
+        // and are counted per-request in the handler.
+        if let Some((lib, lib_version)) = ctx.sdk_lib_and_version() {
+            inject!(buf, first, "$lib", lib);
+            inject!(buf, first, "$lib_version", lib_version);
+        }
+
         Ok(buf)
     }
 
     /// Build spliced properties if injection is needed, or return None
     /// to signal the caller should borrow `self.event.properties` directly.
-    fn build_spliced_properties(&self) -> anyhow::Result<Option<Box<RawValue>>> {
-        let injection = self.build_property_injections()?;
+    fn build_spliced_properties(&self, ctx: &Context) -> anyhow::Result<Option<Box<RawValue>>> {
+        let injection = self.build_property_injections(ctx)?;
         if injection.is_empty() {
             return Ok(None);
         }
@@ -1073,6 +1089,82 @@ mod tests {
     }
 
     #[test]
+    fn serialize_injects_lib_from_sdk_info_header() {
+        let wrapped = pageview_event();
+        let ctx = serialize_ctx(); // sdk_info: "posthog-rs/1.0.0"
+        let (_, data) = serialize_and_parse(&wrapped, &ctx);
+
+        assert_eq!(data.properties["$lib"], "posthog-rs");
+        assert_eq!(data.properties["$lib_version"], "1.0.0");
+    }
+
+    #[test]
+    fn serialize_lib_injection_header_wins_over_client_properties() {
+        let mut wrapped = pageview_event();
+        wrapped.event.properties =
+            raw_obj(r#"{"$lib":"client-lib","$lib_version":"9.9.9","custom_prop":42}"#);
+        let ctx = serialize_ctx();
+        let (_, data) = serialize_and_parse(&wrapped, &ctx);
+
+        // Injections append after client keys; last-key-wins parsing makes
+        // the header authoritative.
+        assert_eq!(data.properties["$lib"], "posthog-rs");
+        assert_eq!(data.properties["$lib_version"], "1.0.0");
+        assert_eq!(data.properties["custom_prop"], 42);
+    }
+
+    #[test]
+    fn serialize_oversized_sdk_info_skips_lib_injection() {
+        use crate::v1::constants::MAX_SDK_INFO_LEN;
+
+        let wrapped = pageview_event();
+        let mut ctx = serialize_ctx();
+        ctx.sdk_info = format!("posthog-rs/{}", "9".repeat(MAX_SDK_INFO_LEN));
+        let (_, data) = serialize_and_parse(&wrapped, &ctx);
+
+        assert!(!data.properties.contains_key("$lib"));
+        assert!(!data.properties.contains_key("$lib_version"));
+    }
+
+    #[test]
+    fn serialize_malformed_sdk_info_skips_lib_injection() {
+        for bad in &["garbage-no-slash", "/1.0.0", "posthog-rs/", ""] {
+            let wrapped = pageview_event();
+            let mut ctx = serialize_ctx();
+            ctx.sdk_info = bad.to_string();
+            let (_, data) = serialize_and_parse(&wrapped, &ctx);
+
+            // No placeholders: absent rather than "unknown"/"0.0.0".
+            assert!(
+                !data.properties.contains_key("$lib"),
+                "expected no $lib for sdk_info {bad:?}"
+            );
+            assert!(
+                !data.properties.contains_key("$lib_version"),
+                "expected no $lib_version for sdk_info {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn serialize_padded_distinct_id_trimmed_everywhere() {
+        let mut wrapped = pageview_event();
+        wrapped.event.distinct_id = "  user-42  ".to_string();
+        let ctx = serialize_ctx();
+
+        let (captured, data) = serialize_and_parse(&wrapped, &ctx);
+        assert_eq!(captured.distinct_id, "user-42");
+        assert_eq!(data.distinct_id, Some(Value::String("user-42".to_string())));
+
+        let headers = wrapped.headers(&ctx);
+        assert_eq!(headers.distinct_id.as_deref(), Some("user-42"));
+
+        let mut key = String::new();
+        wrapped.partition_key(&ctx, &mut key);
+        assert_eq!(key, format!("{}:user-42", ctx.api_token));
+    }
+
+    #[test]
     fn serialize_ip_redaction_capture_internal() {
         let wrapped = pageview_event();
         let mut ctx = serialize_ctx();
@@ -1197,7 +1289,11 @@ mod tests {
 
         let ctx = serialize_ctx();
         let (_, data) = serialize_and_parse(&wrapped, &ctx);
-        assert!(data.properties.is_empty());
+        // $lib/$lib_version always materialize from the (valid) Sdk-Info header.
+        let props = &data.properties;
+        assert_eq!(props["$lib"], "posthog-rs");
+        assert_eq!(props["$lib_version"], "1.0.0");
+        assert_eq!(props.len(), 2);
     }
 
     #[test]
@@ -1232,7 +1328,9 @@ mod tests {
         let props = &data.properties;
         assert_eq!(props["$session_id"], "sess-abc");
         assert_eq!(props["$cookieless_mode"], true);
-        assert_eq!(props.len(), 2);
+        assert_eq!(props["$lib"], "posthog-rs");
+        assert_eq!(props["$lib_version"], "1.0.0");
+        assert_eq!(props.len(), 4);
     }
 
     #[test]
@@ -1267,8 +1365,10 @@ mod tests {
         let ctx = serialize_ctx();
         let (_, data) = serialize_and_parse(&wrapped, &ctx);
         let props = &data.properties;
-        assert_eq!(props["$lib"], "posthog-js");
-        assert_eq!(props["$lib_version"], "1.150.0");
+        // Non-identity client properties survive; $lib/$lib_version come from
+        // the Sdk-Info header (header-wins).
+        assert_eq!(props["$lib"], "posthog-rs");
+        assert_eq!(props["$lib_version"], "1.0.0");
         assert_eq!(props["$referrer"], "https://google.com");
         assert_eq!(props["$session_id"], "sess-abc");
     }
@@ -1500,7 +1600,9 @@ mod tests {
         let ctx = serialize_ctx();
         let (_, data) = serialize_and_parse(&wrapped, &ctx);
         assert_eq!(data.properties["$session_id"], "sess-abc");
-        assert_eq!(data.properties.len(), 1);
+        assert_eq!(data.properties["$lib"], "posthog-rs");
+        assert_eq!(data.properties["$lib_version"], "1.0.0");
+        assert_eq!(data.properties.len(), 3);
     }
 
     // --- CapturedEvent round-trip parity using realistic fixtures ---
