@@ -21138,6 +21138,7 @@ export namespace Schemas {
     * `customerio-track` - Customerio Track
     * `customerio-webhook` - Customerio Webhook
     * `databricks` - Databricks
+    * `data-warehouse-source` - Data Warehouse Source
     * `email` - Email
     * `firebase` - Firebase
     * `github` - Github
@@ -21179,6 +21180,7 @@ export namespace Schemas {
       CustomerioTrack: 'customerio-track',
       CustomerioWebhook: 'customerio-webhook',
       Databricks: 'databricks',
+      DataWarehouseSource: 'data-warehouse-source',
       Email: 'email',
       Firebase: 'firebase',
       Github: 'github',
@@ -39366,12 +39368,182 @@ export namespace Schemas {
       /** Full URL to share with the user. They open it in a browser to authorize or enter credentials directly in PostHog — credentials never pass through the agent or the chat. */
       connect_url: string;
       /**
-         * For OAuth sources, the payload key to pass to data-warehouse-source-setup with the integration id (e.g. 'hubspot_integration_id'). Null for credential sources.
+         * The payload key to pass to data-warehouse-source-setup: for OAuth sources, the source's integration id key (e.g. 'hubspot_integration_id'); for credential sources, 'credential_id' referencing the credentials the user stored via the connect page.
          * @nullable
          */
       integration_field: string | null;
       /** Next steps for the agent to relay to the user. */
       instructions: string;
+    }
+
+    export interface SourceCredential {
+      /** Stored credential id. Pass to the setup endpoint as {'credential_id': <id>} to create the source. */
+      credential_id: number;
+      /** The source type the stored credentials are for. */
+      source_type: string;
+      /** When the credentials were stored. */
+      created_at: string;
+    }
+
+    /**
+     * Connection details as flat keys for the source_type — the same fields the create flow accepts (host, port, password, API key, …). Checked against a live connection before being stored.
+     */
+    export type SourceCredentialCreatePayload = { [key: string]: unknown };
+
+    export interface SourceCredentialCreate {
+      /** The source type these credentials are for (e.g. 'Stripe', 'Postgres').
+
+      * `Ashby` - Ashby
+      * `Supabase` - Supabase
+      * `CustomerIO` - CustomerIO
+      * `Github` - Github
+      * `Stripe` - Stripe
+      * `Hubspot` - Hubspot
+      * `Postgres` - Postgres
+      * `Zendesk` - Zendesk
+      * `Snowflake` - Snowflake
+      * `Salesforce` - Salesforce
+      * `MySQL` - MySQL
+      * `MongoDB` - MongoDB
+      * `MSSQL` - MSSQL
+      * `Vitally` - Vitally
+      * `BigQuery` - BigQuery
+      * `Chargebee` - Chargebee
+      * `Clerk` - Clerk
+      * `GoogleAds` - GoogleAds
+      * `GoogleSearchConsole` - GoogleSearchConsole
+      * `TemporalIO` - TemporalIO
+      * `DoIt` - DoIt
+      * `GoogleSheets` - GoogleSheets
+      * `MetaAds` - MetaAds
+      * `Klaviyo` - Klaviyo
+      * `Mailchimp` - Mailchimp
+      * `Braze` - Braze
+      * `Mailjet` - Mailjet
+      * `Redshift` - Redshift
+      * `Polar` - Polar
+      * `RevenueCat` - RevenueCat
+      * `LinkedinAds` - LinkedinAds
+      * `RedditAds` - RedditAds
+      * `TikTokAds` - TikTokAds
+      * `BingAds` - BingAds
+      * `Shopify` - Shopify
+      * `Attio` - Attio
+      * `SnapchatAds` - SnapchatAds
+      * `Linear` - Linear
+      * `Intercom` - Intercom
+      * `Amplitude` - Amplitude
+      * `Mixpanel` - Mixpanel
+      * `Jira` - Jira
+      * `ActiveCampaign` - ActiveCampaign
+      * `Marketo` - Marketo
+      * `Adjust` - Adjust
+      * `AppsFlyer` - AppsFlyer
+      * `Freshdesk` - Freshdesk
+      * `GoogleAnalytics` - GoogleAnalytics
+      * `Pipedrive` - Pipedrive
+      * `SendGrid` - SendGrid
+      * `Slack` - Slack
+      * `PagerDuty` - PagerDuty
+      * `Asana` - Asana
+      * `Notion` - Notion
+      * `Airtable` - Airtable
+      * `Greenhouse` - Greenhouse
+      * `BambooHR` - BambooHR
+      * `Lever` - Lever
+      * `GitLab` - GitLab
+      * `Datadog` - Datadog
+      * `Sentry` - Sentry
+      * `Pendo` - Pendo
+      * `FullStory` - FullStory
+      * `AmazonAds` - AmazonAds
+      * `PinterestAds` - PinterestAds
+      * `AppleSearchAds` - AppleSearchAds
+      * `QuickBooks` - QuickBooks
+      * `Xero` - Xero
+      * `NetSuite` - NetSuite
+      * `WooCommerce` - WooCommerce
+      * `BigCommerce` - BigCommerce
+      * `PayPal` - PayPal
+      * `Square` - Square
+      * `Zoom` - Zoom
+      * `Trello` - Trello
+      * `Monday` - Monday
+      * `ClickUp` - ClickUp
+      * `Confluence` - Confluence
+      * `Recurly` - Recurly
+      * `SalesLoft` - SalesLoft
+      * `Outreach` - Outreach
+      * `Gong` - Gong
+      * `Calendly` - Calendly
+      * `Typeform` - Typeform
+      * `Iterable` - Iterable
+      * `ZohoCRM` - ZohoCRM
+      * `Close` - Close
+      * `Oracle` - Oracle
+      * `DynamoDB` - DynamoDB
+      * `Elasticsearch` - Elasticsearch
+      * `Kafka` - Kafka
+      * `LaunchDarkly` - LaunchDarkly
+      * `Braintree` - Braintree
+      * `Recharge` - Recharge
+      * `HelpScout` - HelpScout
+      * `Gorgias` - Gorgias
+      * `Instagram` - Instagram
+      * `YouTubeAnalytics` - YouTubeAnalytics
+      * `FacebookPages` - FacebookPages
+      * `TwitterAds` - TwitterAds
+      * `Workday` - Workday
+      * `ServiceNow` - ServiceNow
+      * `Pardot` - Pardot
+      * `Copper` - Copper
+      * `Front` - Front
+      * `ChartMogul` - ChartMogul
+      * `Zuora` - Zuora
+      * `Paddle` - Paddle
+      * `CircleCI` - CircleCI
+      * `CockroachDB` - CockroachDB
+      * `Firebase` - Firebase
+      * `AzureBlob` - AzureBlob
+      * `GoogleDrive` - GoogleDrive
+      * `OneDrive` - OneDrive
+      * `SharePoint` - SharePoint
+      * `Box` - Box
+      * `SFTP` - SFTP
+      * `MicrosoftTeams` - MicrosoftTeams
+      * `Aircall` - Aircall
+      * `Webflow` - Webflow
+      * `Okta` - Okta
+      * `Auth0` - Auth0
+      * `Productboard` - Productboard
+      * `Smartsheet` - Smartsheet
+      * `Wrike` - Wrike
+      * `Plaid` - Plaid
+      * `SurveyMonkey` - SurveyMonkey
+      * `Eventbrite` - Eventbrite
+      * `RingCentral` - RingCentral
+      * `Twilio` - Twilio
+      * `Freshsales` - Freshsales
+      * `Shortcut` - Shortcut
+      * `ConvertKit` - ConvertKit
+      * `Drip` - Drip
+      * `CampaignMonitor` - CampaignMonitor
+      * `MailerLite` - MailerLite
+      * `Omnisend` - Omnisend
+      * `Brevo` - Brevo
+      * `Postmark` - Postmark
+      * `Granola` - Granola
+      * `BuildBetter` - BuildBetter
+      * `Convex` - Convex
+      * `ClickHouse` - ClickHouse
+      * `Plain` - Plain
+      * `Resend` - Resend
+      * `PgAnalyze` - PgAnalyze
+      * `WorkOS` - WorkOS
+      * `Custom` - Custom */
+      source_type: ExternalDataSourceTypeEnum;
+      /** Connection details as flat keys for the source_type — the same fields the create flow accepts (host, port, password, API key, …). Checked against a live connection before being stored. */
+      payload: SourceCredentialCreatePayload;
     }
 
     export interface SourceMappingSuggestion {
@@ -39400,7 +39572,7 @@ export namespace Schemas {
     } as const;
 
     /**
-     * Connection details as flat keys for the source_type (discover required fields with the wizard tool). For OAuth sources pass the source's integration id key instead of raw secrets, e.g. {'hubspot_integration_id': 123}. A 'schemas' array is NOT required — all discovered tables are enabled automatically with sensible sync defaults.
+     * Connection details as flat keys for the source_type (discover required fields with the wizard tool). Prefer references over raw secrets: for OAuth sources pass the source's integration id key (e.g. {'hubspot_integration_id': 123}); for credential sources pass {'credential_id': <id>} referencing credentials the user stored via the connect-link page — they are merged in server-side. A 'schemas' array is NOT required — all discovered tables are enabled automatically with sensible sync defaults.
      */
     export type SourceSetupPayload = { [key: string]: unknown };
 
@@ -39556,7 +39728,7 @@ export namespace Schemas {
       * `WorkOS` - WorkOS
       * `Custom` - Custom */
       source_type: ExternalDataSourceTypeEnum;
-      /** Connection details as flat keys for the source_type (discover required fields with the wizard tool). For OAuth sources pass the source's integration id key instead of raw secrets, e.g. {'hubspot_integration_id': 123}. A 'schemas' array is NOT required — all discovered tables are enabled automatically with sensible sync defaults. */
+      /** Connection details as flat keys for the source_type (discover required fields with the wizard tool). Prefer references over raw secrets: for OAuth sources pass the source's integration id key (e.g. {'hubspot_integration_id': 123}); for credential sources pass {'credential_id': <id>} referencing credentials the user stored via the connect-link page — they are merged in server-side. A 'schemas' array is NOT required — all discovered tables are enabled automatically with sensible sync defaults. */
       payload?: SourceSetupPayload;
       /**
          * Table name prefix in HogQL, e.g. 'stripe' produces stripe_charges. Defaults to the source type.
@@ -44756,6 +44928,7 @@ export namespace Schemas {
     * `customerio-track` - Customerio Track
     * `customerio-webhook` - Customerio Webhook
     * `databricks` - Databricks
+    * `data-warehouse-source` - Data Warehouse Source
     * `email` - Email
     * `firebase` - Firebase
     * `github` - Github
@@ -44807,6 +44980,7 @@ export namespace Schemas {
       CustomerioApp: 'customerio-app',
       CustomerioTrack: 'customerio-track',
       CustomerioWebhook: 'customerio-webhook',
+      DataWarehouseSource: 'data-warehouse-source',
       Databricks: 'databricks',
       Email: 'email',
       Firebase: 'firebase',
@@ -50515,6 +50689,7 @@ export namespace Schemas {
     * `customerio-track` - Customerio Track
     * `customerio-webhook` - Customerio Webhook
     * `databricks` - Databricks
+    * `data-warehouse-source` - Data Warehouse Source
     * `email` - Email
     * `firebase` - Firebase
     * `github` - Github
@@ -50566,6 +50741,7 @@ export namespace Schemas {
       CustomerioApp: 'customerio-app',
       CustomerioTrack: 'customerio-track',
       CustomerioWebhook: 'customerio-webhook',
+      DataWarehouseSource: 'data-warehouse-source',
       Databricks: 'databricks',
       Email: 'email',
       Firebase: 'firebase',
