@@ -18,13 +18,15 @@ ask for each piece.
 
 ## Available tools
 
-| Tool                                       | Purpose                                          |
-| ------------------------------------------ | ------------------------------------------------ |
-| `posthog:session-recording-get`            | Recording metadata (duration, counts, status)    |
-| `posthog:persons-retrieve`                 | Person profile (properties, distinct IDs)        |
-| `posthog:execute-sql`                      | Query events, errors, and page views in session  |
-| `posthog:query-error-tracking-issues-list` | Find error tracking issues linked to the session |
-| `posthog:session-recording-summarize`      | AI-generated summary (slow, ~5 min, optional)    |
+| Tool                                       | Purpose                                                  |
+| ------------------------------------------ | -------------------------------------------------------- |
+| `posthog:session-recording-get`            | Recording metadata (duration, counts, status)            |
+| `posthog:persons-retrieve`                 | Person profile (properties, distinct IDs)                |
+| `posthog:execute-sql`                      | Query events, errors, and page views in session          |
+| `posthog:query-error-tracking-issues-list` | Find error tracking issues linked to the session         |
+| `posthog:vision-observations-list`         | Check for an existing Replay Vision AI summary           |
+| `posthog:vision-scanners-list`             | Find summarizer scanners (`scanner_type=summarizer`)     |
+| `posthog:vision-scanners-scan-session`     | Run a summarizer scanner on the session (slow, optional) |
 
 ## Workflow
 
@@ -126,17 +128,54 @@ Present the findings as a coherent narrative:
 4. **Related issues** — linked error tracking issues with their status (active/resolved)
 5. **Context** — session duration, device/browser, activity score
 
-### Optional: AI summary
+### Optional: AI summary via Replay Vision
 
 If the user wants a deeper analysis without reading through events manually,
-offer `session-recording-summarize`. Warn that first-time summaries take ~5 minutes:
+offer a Replay Vision summary. Follow "check-then-scan" — don't scan blindly,
+a scanner can only observe a given session once.
 
-```json
-posthog:session-recording-summarize
-{
-  "session_ids": ["<session_id>"]
-}
-```
+1. **Check for an existing summary.** A scheduled scanner may already have one:
+
+   ```json
+   posthog:vision-observations-list
+   {
+     "session_id": "<session_id>"
+   }
+   ```
+
+   Look for an observation where `scanner_snapshot.scanner_type` is `summarizer`
+   and `status` is `succeeded`. If found, read `scanner_result.model_output`
+   (`title`, `summary`, `intent`, `outcome`, `friction_points`, `keywords`) — done,
+   no new scan needed.
+
+2. **Find a summarizer scanner** if none exists yet:
+
+   ```json
+   posthog:vision-scanners-list
+   {
+     "scanner_type": "summarizer"
+   }
+   ```
+
+   - Exactly one → use it.
+   - More than one → show the user the scanners (name + prompt) and ask which to use.
+   - None → there's no summarizer scanner. Offer to create one (the
+     `creating-replay-vision-scanners` skill walks through sizing it against the
+     monthly quota).
+
+3. **Scan the session** with the chosen scanner. Warn this is async and takes
+   several minutes (rasterize + LLM):
+
+   ```json
+   posthog:vision-scanners-scan-session
+   {
+     "id": "<scanner_id>",
+     "session_id": "<session_id>"
+   }
+   ```
+
+4. **Retrieve the result** by polling `vision-observations-list` (step 1) until
+   the new observation reaches `succeeded`.
 
 ## Tips
 
