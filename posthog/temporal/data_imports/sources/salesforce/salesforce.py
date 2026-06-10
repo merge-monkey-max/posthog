@@ -5,11 +5,14 @@ from typing import Any, Optional
 
 from requests import Request, Response
 
+from posthog.temporal.data_imports.naming_convention import NamingConvention
+from posthog.temporal.data_imports.sources.common.http import make_tracked_session
 from posthog.temporal.data_imports.sources.common.rest_source import RESTAPIConfig, rest_api_resource
 from posthog.temporal.data_imports.sources.common.rest_source.paginators import BasePaginator
 from posthog.temporal.data_imports.sources.common.rest_source.typing import EndpointResource
 from posthog.temporal.data_imports.sources.common.resumable import ResumableSourceManager
 from posthog.temporal.data_imports.sources.salesforce.auth import SalesforceAuth
+from posthog.temporal.data_imports.sources.salesforce.settings import ENDPOINTS
 
 
 @dataclasses.dataclass
@@ -410,6 +413,36 @@ def get_resource(name: str, should_use_incremental_field: bool) -> EndpointResou
     return resources[name]
 
 
+def get_custom_object_resource(name: str, should_use_incremental_field: bool) -> EndpointResource:
+    return {
+        "name": name,
+        "table_name": NamingConvention.normalize_identifier(name),
+        "write_disposition": {
+            "disposition": "merge",
+            "strategy": "upsert",
+        }
+        if should_use_incremental_field
+        else "replace",
+        "endpoint": {
+            "data_selector": "records",
+            "path": "/services/data/v61.0/query",
+            "params": {
+                "q": {
+                    "type": "incremental",
+                    "cursor_path": "SystemModstamp",
+                    "initial_value": "2000-01-01T00:00:00.000+0000",
+                    "convert": lambda date_str: (
+                        f"SELECT FIELDS(ALL) FROM {name} WHERE SystemModstamp >= {date_str.isoformat() if isinstance(date_str, datetime) else date_str} ORDER BY Id ASC LIMIT 200"
+                    ),
+                }
+                if should_use_incremental_field
+                else f"SELECT FIELDS(ALL) FROM {name} ORDER BY Id ASC LIMIT 200",
+            },
+        },
+        "table_format": "delta",
+    }
+
+
 _DATE_FILTER_RE = re.compile(r"SystemModstamp >= (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}.+?)\s")
 
 
@@ -529,6 +562,28 @@ def salesforce_source(
     resumable_source_manager: ResumableSourceManager[SalesforceResumeConfig],
     should_use_incremental_field: bool = False,
 ):
+    if endpoint not in ENDPOINTS:
+        auth = SalesforceAuth(
+            refresh_token=refresh_token,
+            access_token=access_token,
+            instance_url=instance_url,
+        )
+
+        definitions = list_custom_object_definitions(
+            instance_url=instance_url,
+            access_token=auth.token,
+            endpoint="/services/data/v61.0/sobjects",
+        )
+        match = next((d for d in definitions if d.get("name") == endpoint), None)
+        if match is None:
+            raise ValueError(
+                f"Salesforce custom object '{endpoint}' could not be resolved. "
+                "It may have been deleted or renamed in Salesforce; refresh source schemas to pick up the new name."
+            )
+        resource = get_custom_object_resource(endpoint, should_use_incremental_field)
+    else:
+        resource = get_resource(endpoint, should_use_incremental_field)
+
     config: RESTAPIConfig = {
         "client": {
             "base_url": instance_url,
@@ -536,7 +591,7 @@ def salesforce_source(
             "paginator": SalesforceEndpointPaginator(should_use_incremental_field=should_use_incremental_field),
         },
         "resource_defaults": {},
-        "resources": [get_resource(endpoint, should_use_incremental_field)],
+        "resources": [resource],
     }
 
     initial_paginator_state: Optional[dict[str, Any]] = None
@@ -557,3 +612,24 @@ def salesforce_source(
         resume_hook=save_checkpoint,
         initial_paginator_state=initial_paginator_state,
     )
+
+
+def list_custom_object_definitions(
+    instance_url: str,
+    access_token: str,
+    endpoint: str,
+) -> list[dict[str, Any]]:
+    bearer_token = f"Bearer {access_token}"
+
+    request = Request(
+        "get",
+        url=f"{instance_url}{endpoint}",
+        params={"limit": 100},
+        headers={"Authorization": bearer_token},
+    )
+
+    with make_tracked_session() as session:
+        prepared = session.prepare_request(request)
+        response = session.send(prepared)
+        response.raise_for_status()
+        return [o for o in response.json().get("sobjects", []) if o.get("custom") and o.get("queryable")]

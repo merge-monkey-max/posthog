@@ -1,4 +1,4 @@
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 import pytest
 from unittest import mock
@@ -9,6 +9,8 @@ from requests import Request, Session
 from posthog.temporal.data_imports.sources.salesforce.salesforce import (
     SalesforceEndpointPaginator,
     SalesforceResumeConfig,
+    get_custom_object_resource,
+    list_custom_object_definitions,
     salesforce_source,
 )
 
@@ -20,6 +22,23 @@ def _mock_response(records: list[dict[str, Any]]) -> mock.MagicMock:
     response = mock.MagicMock()
     response.json.return_value = {"records": records}
     return response
+
+
+def _mock_sobjects_response(sobjects: list[dict[str, Any]]) -> mock.MagicMock:
+    response = mock.MagicMock()
+    response.json.return_value = {"sobjects": sobjects}
+    return response
+
+
+def _make_session(responses: list[mock.MagicMock]) -> mock.MagicMock:
+    session = mock.MagicMock()
+    session.__enter__.return_value = session
+    session.__exit__.return_value = False
+    session.send.side_effect = responses
+    # prepare_request returns its argument unchanged so the paginator's url updates
+    # propagate to the next send() call.
+    session.prepare_request.side_effect = lambda r: r
+    return session
 
 
 def _mock_empty_response() -> mock.MagicMock:
@@ -224,6 +243,56 @@ class TestSalesforceEndpointPaginator:
             assert request.params == {"q": "initial"}
 
 
+class TestSalesforceCustomObject:
+    @pytest.mark.parametrize(
+        "expected_defs,expected_call_count",
+        [
+            pytest.param(
+                [
+                    {
+                        "name": "Employee__c",
+                        "label": "Employee",
+                        "labelPlural": "Employees",
+                        "queryable": True,
+                        "custom": True,
+                    }
+                ],
+                1,
+                id="one_sobject",
+            ),
+        ],
+    )
+    @mock.patch("posthog.temporal.data_imports.sources.salesforce.salesforce.make_tracked_session")
+    def test_returns_custom_object_definitions(
+        self, mock_rest: mock.MagicMock, expected_defs: list[dict[str, Any]], expected_call_count: int
+    ) -> None:
+        session = _make_session([_mock_sobjects_response(expected_defs)])
+        mock_rest.return_value = session
+
+        defs = list_custom_object_definitions(INSTANCE_URL, "token", endpoint="/services/data/v61.0/sobjects")
+
+        assert defs == expected_defs
+        assert session.send.call_count == expected_call_count
+
+    @pytest.mark.parametrize("should_use_incremental_field", [False, True])
+    def test_builds_resource_for_custom_object(self, should_use_incremental_field: bool) -> None:
+        resource = get_custom_object_resource("Employee__c", should_use_incremental_field)
+        endpoint = cast(dict[str, Any], resource["endpoint"])
+
+        assert endpoint["path"] == "/services/data/v61.0/query"
+        assert resource["name"] == "Employee__c"
+        assert resource["table_name"] == "employee_c"
+
+        params = cast(dict[str, Any], endpoint["params"])
+        if should_use_incremental_field:
+            assert resource["write_disposition"] == {"disposition": "merge", "strategy": "upsert"}
+            assert params["q"]["type"] == "incremental"
+            assert params["q"]["cursor_path"] == "SystemModstamp"
+        else:
+            assert resource["write_disposition"] == "replace"
+            assert params["q"] == "SELECT FIELDS(ALL) FROM Employee__c ORDER BY Id ASC LIMIT 200"
+
+
 class TestSalesforceSourceResumeWiring:
     def _build_manager(self, can_resume: bool, loaded: Optional[SalesforceResumeConfig]) -> mock.MagicMock:
         manager = mock.MagicMock()
@@ -232,7 +301,11 @@ class TestSalesforceSourceResumeWiring:
         return manager
 
     @mock.patch("posthog.temporal.data_imports.sources.salesforce.salesforce.rest_api_resource")
-    def test_fresh_run_does_not_seed_paginator(self, mock_rest: mock.MagicMock) -> None:
+    @mock.patch("posthog.temporal.data_imports.sources.salesforce.salesforce.list_custom_object_definitions")
+    def test_fresh_run_does_not_seed_paginator(self, mock_list: mock.MagicMock, mock_rest: mock.MagicMock) -> None:
+        mock_list.return_value = [
+            {"name": "Account", "label": "Account", "labelPlural": "Accounts", "queryable": True, "custom": True}
+        ]
         manager = self._build_manager(can_resume=False, loaded=None)
 
         salesforce_source(
@@ -252,7 +325,13 @@ class TestSalesforceSourceResumeWiring:
         manager.load_state.assert_not_called()
 
     @mock.patch("posthog.temporal.data_imports.sources.salesforce.salesforce.rest_api_resource")
-    def test_resume_run_seeds_paginator_from_saved_state(self, mock_rest: mock.MagicMock) -> None:
+    @mock.patch("posthog.temporal.data_imports.sources.salesforce.salesforce.list_custom_object_definitions")
+    def test_resume_run_seeds_paginator_from_saved_state(
+        self, mock_list: mock.MagicMock, mock_rest: mock.MagicMock
+    ) -> None:
+        mock_list.return_value = [
+            {"name": "Account", "label": "Account", "labelPlural": "Accounts", "queryable": True, "custom": True}
+        ]
         loaded = SalesforceResumeConfig(
             model_name="Account",
             last_record_id="001ZZZ",
@@ -280,7 +359,11 @@ class TestSalesforceSourceResumeWiring:
         }
 
     @mock.patch("posthog.temporal.data_imports.sources.salesforce.salesforce.rest_api_resource")
-    def test_resume_hook_persists_checkpoint(self, mock_rest: mock.MagicMock) -> None:
+    @mock.patch("posthog.temporal.data_imports.sources.salesforce.salesforce.list_custom_object_definitions")
+    def test_resume_hook_persists_checkpoint(self, mock_list: mock.MagicMock, mock_rest: mock.MagicMock) -> None:
+        mock_list.return_value = [
+            {"name": "Account", "label": "Account", "labelPlural": "Accounts", "queryable": True, "custom": True}
+        ]
         manager = self._build_manager(can_resume=False, loaded=None)
 
         salesforce_source(
@@ -319,3 +402,34 @@ class TestSalesforceSourceResumeWiring:
 
         resume_hook({"model_name": "Account"})
         manager.save_state.assert_not_called()
+
+    @mock.patch("posthog.temporal.data_imports.sources.salesforce.salesforce.rest_api_resource")
+    @mock.patch("posthog.temporal.data_imports.sources.salesforce.salesforce.list_custom_object_definitions")
+    def test_resume_run_seeds_paginator_for_custom_object(
+        self, mock_list: mock.MagicMock, mock_rest: mock.MagicMock
+    ) -> None:
+        mock_list.return_value = [
+            {"name": "Employee__c", "label": "Employee", "labelPlural": "Employees", "queryable": True, "custom": True}
+        ]
+        loaded = SalesforceResumeConfig(
+            model_name="Employee__c",
+            last_record_id="a00ZZZ",
+            date_filter="2024-01-01T00:00:00.000+0000",
+        )
+        manager = self._build_manager(can_resume=True, loaded=loaded)
+        salesforce_source(
+            instance_url=INSTANCE_URL,
+            access_token="token",
+            refresh_token="refresh",
+            endpoint="Employee__c",
+            team_id=1,
+            job_id="job-1",
+            db_incremental_field_last_value=None,
+            resumable_source_manager=manager,
+            should_use_incremental_field=True,
+        )
+        assert mock_rest.call_args.kwargs["initial_paginator_state"] == {
+            "model_name": "Employee__c",
+            "last_record_id": "a00ZZZ",
+            "date_filter": "2024-01-01T00:00:00.000+0000",
+        }
