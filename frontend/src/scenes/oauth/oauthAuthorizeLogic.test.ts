@@ -97,6 +97,62 @@ describe('oauthAuthorizeLogic', () => {
         expect(logic.values.effectiveScopes).toEqual(['openid', 'feature_flag:write', 'insight:read'])
     })
 
+    const withRequiredScopes = (required_scopes: string[]): void => {
+        logic.actions.loadOAuthApplicationSuccess({
+            name: 'Test App',
+            client_id: 'test-client',
+            is_verified: true,
+            logo_uri: null,
+            required_scopes,
+        })
+    }
+
+    it('ignores denial of a required object and marks its row required', () => {
+        logic.actions.setScopes(['openid', 'feature_flag:write', 'insight:read'])
+        withRequiredScopes(['feature_flag:write'])
+        logic.actions.toggleDeniedScope('feature_flag')
+        expect(logic.values.effectiveScopes).toEqual(['openid', 'feature_flag:write', 'insight:read'])
+        const row = logic.values.scopeRows.find((r) => r.key === 'feature_flag')
+        expect(row).toMatchObject({ required: true, granted: true })
+    })
+
+    it('keeps a required write scope at write level in read-only mode', () => {
+        logic.actions.setScopes(['openid', 'feature_flag:write', 'dashboard:write'])
+        withRequiredScopes(['feature_flag:write'])
+        logic.actions.setReadOnlyMode(true)
+        expect(logic.values.effectiveScopes).toEqual(['openid', 'feature_flag:write', 'dashboard:read'])
+    })
+
+    it('downgrades to read in read-only mode when only the read level is required', () => {
+        logic.actions.setScopes(['openid', 'feature_flag:write'])
+        withRequiredScopes(['feature_flag:read'])
+        logic.actions.setReadOnlyMode(true)
+        expect(logic.values.effectiveScopes).toEqual(['openid', 'feature_flag:read'])
+        const row = logic.values.scopeRows.find((r) => r.key === 'feature_flag')
+        expect(row).toMatchObject({ required: true, granted: true })
+    })
+
+    it('renders a locked row for required scopes the client did not request and grants them', () => {
+        logic.actions.setScopes(['openid', 'insight:read'])
+        withRequiredScopes(['feature_flag:read'])
+        const row = logic.values.scopeRows.find((r) => r.key === 'feature_flag')
+        expect(row).toMatchObject({ required: true, granted: true })
+        expect(logic.values.effectiveScopes).toEqual(
+            expect.arrayContaining(['openid', 'insight:read', 'feature_flag:read'])
+        )
+        expect(logic.values.effectiveScopes).toHaveLength(3)
+    })
+
+    it('renders the write level when a required write upgrades a requested read', () => {
+        logic.actions.setScopes(['openid', 'feature_flag:read'])
+        withRequiredScopes(['feature_flag:write'])
+        const row = logic.values.scopeRows.find((r) => r.key === 'feature_flag')
+        expect(row).toMatchObject({ required: true, granted: true })
+        expect(row?.description).toContain('Write')
+        expect(logic.values.effectiveScopes).toContain('feature_flag:write')
+        expect(logic.values.effectiveScopes).not.toContain('feature_flag:read')
+    })
+
     it('resets read-only mode and denied scopes when scopes are reloaded', () => {
         logic.actions.setScopes(['openid', 'feature_flag:write'])
         logic.actions.setReadOnlyMode(true)
