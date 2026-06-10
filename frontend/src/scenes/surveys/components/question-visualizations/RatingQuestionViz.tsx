@@ -8,10 +8,15 @@ import { CompareFilter } from 'lib/components/CompareFilter/CompareFilter'
 import { DateFilter } from 'lib/components/DateFilter/DateFilter'
 import { IntervalFilterStandalone } from 'lib/components/IntervalFilter'
 import { dayjs } from 'lib/dayjs'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { IconOpenInNew } from 'lib/lemon-ui/icons'
-import { hexToRGBA } from 'lib/utils'
 import { insightLogic } from 'scenes/insights/insightLogic'
 import { LineGraph } from 'scenes/insights/views/LineGraph/LineGraph'
+import {
+    computeBarColors,
+    formatCountWithPercentage,
+} from 'scenes/surveys/components/question-visualizations/questionVizTransforms'
+import { RatingBarChart } from 'scenes/surveys/components/question-visualizations/RatingBarChart'
 import { CHART_INSIGHTS_COLORS } from 'scenes/surveys/components/question-visualizations/util'
 import { StackedBar, StackedBarSegment, StackedBarSkeleton } from 'scenes/surveys/components/StackedBar'
 import {
@@ -506,6 +511,7 @@ interface Props {
 
 export function RatingQuestionViz({ question, questionIndex, processedData }: Props): JSX.Element | null {
     const barColor = CHART_INSIGHTS_COLORS[0]
+    const useHogCharts = useFeatureFlag('HOG_CHARTS_SURVEYS')
 
     const { answerFilters } = useValues(surveyLogic)
     const { setAnswerFilters } = useActions(surveyLogic)
@@ -558,18 +564,23 @@ export function RatingQuestionViz({ question, questionIndex, processedData }: Pr
     const highlightedRatingLabel = activeRatingLabel
 
     const ratingBarColors = useMemo((): string[] => {
-        return chartLabels.map((label) => {
-            const baseColor = isNpsRatingQuestion
-                ? NPS_BUCKET_COLORS[getNpsBucketByRatingLabel(label).bucket]
-                : barColor
-
-            if (!highlightedRatingLabel || label === highlightedRatingLabel) {
-                return baseColor
-            }
-
-            return hexToRGBA(baseColor, activeRatingLabel ? 0.22 : 0.35)
-        })
+        const baseColors = chartLabels.map((label) =>
+            isNpsRatingQuestion ? NPS_BUCKET_COLORS[getNpsBucketByRatingLabel(label).bucket] : barColor
+        )
+        return computeBarColors(baseColors, chartLabels, highlightedRatingLabel, !!activeRatingLabel)
     }, [activeRatingLabel, barColor, chartLabels, highlightedRatingLabel, isNpsRatingQuestion])
+
+    const npsBucketByIndex = useMemo(
+        () =>
+            chartLabels.map((label) => {
+                if (!isNpsRatingQuestion) {
+                    return null
+                }
+                const { bucket, label: bucketLabel } = getNpsBucketByRatingLabel(label)
+                return { label: bucketLabel, textClass: NPS_BUCKET_TEXT_CLASS[bucket] }
+            }),
+        [chartLabels, isNpsRatingQuestion]
+    )
 
     const upsertRatingAnswerFilter = (ratingLabel: string | null): void => {
         if (!responseFilterKey) {
@@ -603,7 +614,7 @@ export function RatingQuestionViz({ question, questionIndex, processedData }: Pr
         setAnswerFilters(updatedFilters)
     }
 
-    const handleRatingBarClick = ({ index }: GraphPointPayload): void => {
+    const applyRatingClick = (index: number): void => {
         if (!responseFilterKey) {
             return
         }
@@ -628,88 +639,98 @@ export function RatingQuestionViz({ question, questionIndex, processedData }: Pr
         <>
             <div className="flex flex-col gap-1">
                 <div className="h-50 border rounded pt-8">
-                    <div className="relative h-full w-full">
-                        <BindLogic logic={insightLogic} props={insightProps}>
-                            <LineGraph
-                                inSurveyView={true}
-                                hideYAxis={true}
-                                showValuesOnSeries={true}
-                                labelGroupType={1}
-                                data-attr="survey-rating"
-                                type={GraphType.Bar}
-                                hideAnnotations={true}
-                                formula="-"
-                                onClick={handleRatingBarClick}
-                                tooltip={{
-                                    showHeader: false,
-                                    hideColorCol: true,
-                                    groupTypeLabel: 'responses',
-                                    getInspectLabel: (referenceDatum) => {
-                                        const hoveredRatingLabel = referenceDatum
-                                            ? (chartLabels[referenceDatum.dataIndex] ?? null)
-                                            : null
+                    {useHogCharts ? (
+                        <RatingBarChart
+                            data={data}
+                            chartLabels={chartLabels}
+                            totalResponses={totalResponses}
+                            barColors={ratingBarColors}
+                            activeRatingLabel={activeRatingLabel}
+                            tooltipContextByIndex={tooltipContextByIndex}
+                            npsBucketByIndex={npsBucketByIndex}
+                            onBarClick={applyRatingClick}
+                        />
+                    ) : (
+                        <div className="relative h-full w-full">
+                            <BindLogic logic={insightLogic} props={insightProps}>
+                                <LineGraph
+                                    inSurveyView={true}
+                                    hideYAxis={true}
+                                    showValuesOnSeries={true}
+                                    labelGroupType={1}
+                                    data-attr="survey-rating"
+                                    type={GraphType.Bar}
+                                    hideAnnotations={true}
+                                    formula="-"
+                                    onClick={({ index }: GraphPointPayload) => applyRatingClick(index)}
+                                    tooltip={{
+                                        showHeader: false,
+                                        hideColorCol: true,
+                                        groupTypeLabel: 'responses',
+                                        getInspectLabel: (referenceDatum) => {
+                                            const hoveredRatingLabel = referenceDatum
+                                                ? (chartLabels[referenceDatum.dataIndex] ?? null)
+                                                : null
 
-                                        if (activeRatingLabel && hoveredRatingLabel === activeRatingLabel) {
-                                            return 'Click to clear filter'
-                                        }
+                                            if (activeRatingLabel && hoveredRatingLabel === activeRatingLabel) {
+                                                return 'Click to clear filter'
+                                            }
 
-                                        if (activeRatingLabel) {
-                                            return 'Click to switch filter'
-                                        }
+                                            if (activeRatingLabel) {
+                                                return 'Click to switch filter'
+                                            }
 
-                                        return 'Click to filter'
-                                    },
-                                    renderSeries: (_value, datum) => {
-                                        const ratingLabel = chartLabels[datum.dataIndex] ?? String(datum.dataIndex + 1)
-                                        const context = tooltipContextByIndex[datum.dataIndex]
-                                        const npsBucket = isNpsRatingQuestion
-                                            ? getNpsBucketByRatingLabel(ratingLabel)
-                                            : null
+                                            return 'Click to filter'
+                                        },
+                                        renderSeries: (_value, datum) => {
+                                            const ratingLabel =
+                                                chartLabels[datum.dataIndex] ?? String(datum.dataIndex + 1)
+                                            const context = tooltipContextByIndex[datum.dataIndex]
+                                            const npsBucket = isNpsRatingQuestion
+                                                ? getNpsBucketByRatingLabel(ratingLabel)
+                                                : null
 
-                                        return (
-                                            <div className="space-y-0.5">
-                                                <div className="flex items-center gap-2 leading-tight">
-                                                    <span className="font-semibold">Rating {ratingLabel}</span>
-                                                    {npsBucket && (
-                                                        <span
-                                                            className={`text-xs ${NPS_BUCKET_TEXT_CLASS[npsBucket.bucket]}`}
-                                                        >
-                                                            {npsBucket.label}
-                                                        </span>
-                                                    )}
+                                            return (
+                                                <div className="space-y-0.5">
+                                                    <div className="flex items-center gap-2 leading-tight">
+                                                        <span className="font-semibold">Rating {ratingLabel}</span>
+                                                        {npsBucket && (
+                                                            <span
+                                                                className={`text-xs ${NPS_BUCKET_TEXT_CLASS[npsBucket.bucket]}`}
+                                                            >
+                                                                {npsBucket.label}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <div className="text-xs text-secondary leading-tight">
+                                                        <span className="font-semibold text-primary">
+                                                            {context?.respondentPercentage ?? '0.0'}%
+                                                        </span>{' '}
+                                                        respondents
+                                                    </div>
                                                 </div>
-                                                <div className="text-xs text-secondary leading-tight">
-                                                    <span className="font-semibold text-primary">
-                                                        {context?.respondentPercentage ?? '0.0'}%
-                                                    </span>{' '}
-                                                    respondents
-                                                </div>
-                                            </div>
-                                        )
-                                    },
-                                    renderCount: tooltipCountLabel,
-                                }}
-                                datasets={[
-                                    {
-                                        id: 1,
-                                        label: 'Number of responses',
-                                        barPercentage: 0.8,
-                                        data: data.map((d) => d.value),
-                                        labels: chartLabels,
-                                        backgroundColor: ratingBarColors,
-                                        borderColor: ratingBarColors,
-                                        hoverBackgroundColor: ratingBarColors,
-                                    },
-                                ]}
-                                labels={chartLabels}
-                                datalabelFormatter={(value) => {
-                                    const total = totalResponses || 1
-                                    const percentage = ((value / total) * 100).toFixed(1)
-                                    return `${value} (${percentage}%)`
-                                }}
-                            />
-                        </BindLogic>
-                    </div>
+                                            )
+                                        },
+                                        renderCount: tooltipCountLabel,
+                                    }}
+                                    datasets={[
+                                        {
+                                            id: 1,
+                                            label: 'Number of responses',
+                                            barPercentage: 0.8,
+                                            data: data.map((d) => d.value),
+                                            labels: chartLabels,
+                                            backgroundColor: ratingBarColors,
+                                            borderColor: ratingBarColors,
+                                            hoverBackgroundColor: ratingBarColors,
+                                        },
+                                    ]}
+                                    labels={chartLabels}
+                                    datalabelFormatter={(value) => formatCountWithPercentage(value, totalResponses)}
+                                />
+                            </BindLogic>
+                        </div>
+                    )}
                 </div>
                 <div className="flex flex-row justify-between">
                     <div className="text-secondary pl-10">{question.lowerBoundLabel}</div>
