@@ -24,6 +24,12 @@ class DeliveryStatus:
 # workflow sandbox can route by resource type without importing the Django model.
 AI_PROMPT_RESOURCE_TYPE = "ai_prompt"
 
+# `SubscriptionDelivery.content_snapshot` keys for the AI report markdown and the prompt that
+# generated it. Live here (not activities.py) so the API serializer can import them without
+# pulling in the LLM delivery stack.
+AI_REPORT_SNAPSHOT_KEY = "ai_report"
+AI_REPORT_PROMPT_SNAPSHOT_KEY = "ai_report_prompt"
+
 
 class SubscriptionTriggerType:
     """How a subscription delivery was triggered.
