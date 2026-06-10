@@ -16,6 +16,7 @@ from posthog.tasks.email import (
     send_error_tracking_weekly_digest,
     send_hog_functions_daily_digest,
     send_matview_failure_digest,
+    send_scheduled_invites,
 )
 from posthog.tasks.hypercache_verification import (
     verify_and_fix_flag_definitions_cache_task,
@@ -460,6 +461,15 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="*/2"),
         process_scheduled_changes.s(),
         name="process scheduled changes",
+    )
+
+    add_periodic_task_with_expiry(
+        sender,
+        # Poll every minute in dev so a postponed invite (forced to ~1 min out) actually comes
+        # back quickly while testing; every 2 minutes is plenty in production.
+        crontab(minute="*" if settings.DEBUG else "*/2"),
+        send_scheduled_invites.s(),
+        name="send scheduled invites",
     )
 
     if clear_clickhouse_crontab := get_crontab(settings.CLEAR_CLICKHOUSE_REMOVED_DATA_SCHEDULE_CRON):
