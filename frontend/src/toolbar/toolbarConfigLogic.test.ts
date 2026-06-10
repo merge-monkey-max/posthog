@@ -8,6 +8,7 @@ import {
     toolbarFetch,
     toolbarUploadMedia,
 } from '~/toolbar/toolbarConfigLogic'
+import { toolbarPosthogJS } from '~/toolbar/toolbarPosthogJS'
 import { cleanToolbarAuthHash, OAUTH_LOCALSTORAGE_KEY, PKCE_STORAGE_KEY, readToolbarAuthHash } from '~/toolbar/utils'
 
 global.fetch = jest.fn(() =>
@@ -343,6 +344,53 @@ describe('toolbar toolbarConfigLogic', () => {
             expect(logic.values.authStatus).toBe('checking')
             window.history.pushState({}, '', '/')
         })
+    })
+
+    describe('reachability check error reporting', () => {
+        let captureExceptionSpy: jest.SpyInstance
+        let captureSpy: jest.SpyInstance
+
+        beforeEach(() => {
+            captureExceptionSpy = jest.spyOn(toolbarPosthogJS, 'captureException').mockReturnValue(undefined as any)
+            captureSpy = jest.spyOn(toolbarPosthogJS, 'capture').mockReturnValue(undefined as any)
+        })
+
+        afterEach(() => {
+            captureExceptionSpy.mockRestore()
+            captureSpy.mockRestore()
+        })
+
+        it.each([
+            {
+                scenario: 'expected timeout (DOMException AbortError)',
+                error: new DOMException('signal is aborted without reason', 'AbortError'),
+                expectedErrorType: 'timeout',
+                expectException: false,
+            },
+            {
+                scenario: 'genuine network/CORS error (TypeError)',
+                error: new TypeError('Failed to fetch'),
+                expectedErrorType: 'network_or_cors',
+                expectException: true,
+            },
+        ])(
+            '$scenario: captureException=$expectException, analytics event always fires',
+            async ({ error, expectedErrorType, expectException }) => {
+                ;(global.fetch as jest.Mock).mockImplementation(() => Promise.reject(error))
+                const logic = toolbarConfigLogic.build({ uiHost: 'https://selfhosted.example.com' } as any)
+                logic.mount()
+                await expectLogic(logic).delay(0).toMatchValues({ authStatus: 'error' })
+
+                const uiHostCheckExceptions = captureExceptionSpy.mock.calls.filter(
+                    (c) => c[1]?.toolbar_context === 'ui_host_check'
+                )
+                expect(uiHostCheckExceptions).toHaveLength(expectException ? 1 : 0)
+                expect(uiHostCheckExceptions[0]?.[1]?.error_type).toBe(expectException ? expectedErrorType : undefined)
+
+                const checkEvent = captureSpy.mock.calls.find((c) => c[0] === 'toolbar ui host check')
+                expect(checkEvent?.[1]).toMatchObject({ status: 'error', error_type: expectedErrorType })
+            }
+        )
     })
 
     describe('canonicalizeUiHost', () => {
