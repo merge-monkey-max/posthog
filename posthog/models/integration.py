@@ -287,6 +287,9 @@ POSTHOG_SLACK_SCOPE = ",".join(
         "team:read",
         "users:read",
         "users:read.email",
+        # Agent (Assistant) surface — DM the app, suggested prompts, status, im events.
+        "assistant:write",
+        "im:history",
     ]
 )
 
