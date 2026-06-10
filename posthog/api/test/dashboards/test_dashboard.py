@@ -81,6 +81,18 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         self.organization.save()
         self.dashboard_api = DashboardAPI(self.client, self.team, self.assertEqual)
 
+    def test_creation_metadata_records_duplication_source(self) -> None:
+        source_id, _ = self.dashboard_api.create_dashboard({"name": "original"})
+        _, response = self.dashboard_api.create_dashboard({"name": "copy", "use_dashboard": source_id})
+        self.assertEqual(response["metadata"]["duplicated_from_dashboard_id"], source_id)
+
+    def test_creation_metadata_is_not_client_writable(self) -> None:
+        # The metadata blob is server-assembled; a client-supplied value must be ignored.
+        _, response = self.dashboard_api.create_dashboard(
+            {"name": "spoofed", "metadata": {"creation_source": "totally-legit"}}
+        )
+        self.assertNotEqual(response["metadata"].get("creation_source"), "totally-legit")
+
     @snapshot_postgres_queries
     def test_retrieve_dashboard_list(self):
         dashboard_names = ["a dashboard", "b dashboard"]
@@ -1340,6 +1352,7 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
             "dashboard created",
             {
                 "created_at": mock.ANY,
+                "creation_source": "web",
                 "dashboard_id": response["id"],
                 "duplicated": False,
                 "duplicated_from_dashboard_id": None,
@@ -2357,6 +2370,7 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
             "dashboard created",
             {
                 "created_at": mock.ANY,
+                "creation_source": "web",
                 "creation_context": "onboarding",
                 "dashboard_id": dashboard["id"],
                 "duplicated": False,
@@ -2372,6 +2386,15 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
             team=ANY,
             request=ANY,
         )
+
+    def test_create_from_template_json_records_template_id_in_metadata(self) -> None:
+        template_id = "0192f0c0-0000-7000-8000-000000000000"
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/dashboards/create_from_template_json",
+            {"template": {**valid_template, "id": template_id}},
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["metadata"]["template_id"], template_id)
 
     @parameterized.expand(
         [

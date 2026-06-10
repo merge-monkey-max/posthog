@@ -70,6 +70,7 @@ class Dashboard(FileSystemSyncMixin, ModelActivityMixin, RootTeamMixin, models.M
         blank=True,
     )
     creation_mode = models.CharField(max_length=16, default="default", choices=CreationMode)
+    metadata = models.JSONField(default=dict, null=True, blank=True)
     restriction_level = models.PositiveSmallIntegerField(
         default=RestrictionLevel.EVERYONE_IN_PROJECT_CAN_EDIT,
         choices=RestrictionLevel,
@@ -162,4 +163,5 @@ class Dashboard(FileSystemSyncMixin, ModelActivityMixin, RootTeamMixin, models.M
             "created_at": self.created_at,
             "has_description": self.description != "",
             "tags_count": self.tagged_items.count(),
+            **(self.metadata or {}),
         }

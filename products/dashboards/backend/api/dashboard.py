@@ -46,7 +46,7 @@ from posthog.api.tagged_item import TaggedItemSerializerMixin, TaggedItemViewSet
 from posthog.api.utils import action
 from posthog.clickhouse.client.async_task_chain import task_chain_context
 from posthog.constants import GENERATED_DASHBOARD_PREFIX
-from posthog.event_usage import report_user_action
+from posthog.event_usage import get_event_source, report_user_action
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers import create_dashboard_from_template
 from posthog.helpers.dashboard_templates import create_from_template, dashboard_template_from_creation_payload
@@ -149,7 +149,33 @@ DASHBOARD_SHARED_FIELDS = [
     "persisted_variables",
     "team_id",
     "quick_filter_ids",
+    "metadata",
 ]
+
+
+def build_dashboard_creation_metadata(
+    request: Request,
+    *,
+    template_id: Any = None,
+    duplicated_from_dashboard_id: int | None = None,
+    creation_context: str | None = None,
+) -> dict[str, Any]:
+    """Provenance recorded on `Dashboard.metadata` at creation time. Only meaningful keys are
+    stored so the payload stays small and old NULL rows remain distinguishable from new ones.
+
+    `creation_source` is server-derived via `get_event_source`, the canonical request->source
+    resolver (the same one used for analytics and in middleware), so we cover the full set of
+    clients — web, api, mcp, wizard, terraform, posthog_code, etc. `creation_context` is an
+    explicit, caller-provided origin hint (e.g. the onboarding flow), not a trusted value.
+    """
+    metadata: dict[str, Any] = {"creation_source": get_event_source(request).value}
+    if creation_context:
+        metadata["creation_context"] = creation_context
+    if template_id:
+        metadata["template_id"] = str(template_id)
+    if duplicated_from_dashboard_id:
+        metadata["duplicated_from_dashboard_id"] = duplicated_from_dashboard_id
+    return metadata
 
 
 VARIABLES_OVERRIDE_PARAM = make_variables_override_param(subject_label="dashboard", tool_name="dashboard-get")
@@ -817,6 +843,32 @@ class AddDashboardWidgetsBatchResponseSerializer(serializers.Serializer):
     )
 
 
+class DashboardCreationMetadataSerializer(serializers.Serializer):
+    """Typed view of the `Dashboard.metadata` JSON blob, so generated clients get a real shape
+    instead of `unknown`. Read-only — the server populates it at creation time."""
+
+    creation_source = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="Client that created the dashboard — an EventSource value such as 'web', 'api', 'mcp', 'wizard', 'terraform', or 'posthog_code'.",
+    )
+    creation_context = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="Originating product when the dashboard was created on behalf of another feature (e.g. 'feature_flags', 'experiments').",
+    )
+    template_id = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="ID of the saved dashboard template the dashboard was created from, if any.",
+    )
+    duplicated_from_dashboard_id = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        help_text="ID of the dashboard this one was duplicated from, if any.",
+    )
+
+
 class DashboardBasicSerializer(
     TaggedItemSerializerMixin,
     serializers.ModelSerializer,
@@ -829,6 +881,10 @@ class DashboardBasicSerializer(
     access_control_version = serializers.SerializerMethodField()
     is_shared = serializers.BooleanField(source="is_sharing_enabled", read_only=True, required=False)
     last_viewed_at = serializers.DateTimeField(read_only=True, required=False, allow_null=True)
+    metadata = DashboardCreationMetadataSerializer(
+        read_only=True,
+        help_text="Provenance captured when the dashboard was created (creation source/context, template, duplication).",
+    )
 
     class Meta:
         model = Dashboard
@@ -852,6 +908,7 @@ class DashboardBasicSerializer(
             "access_control_version",
             "last_refresh",
             "team_id",
+            "metadata",
         ]
         read_only_fields = fields
         extra_kwargs = {
@@ -1105,6 +1162,12 @@ class DashboardSerializer(DashboardMetadataSerializer):
             validated_data["quick_filter_ids"] = self._filter_out_non_existing_quick_filter_ids(
                 existing_dashboard.quick_filter_ids, team_id
             )
+
+        validated_data["metadata"] = build_dashboard_creation_metadata(
+            request,
+            duplicated_from_dashboard_id=use_dashboard or None,
+            creation_context=request.data.get("creation_context"),
+        )
 
         dashboard = Dashboard.objects.create(team_id=team_id, filters=filters, **validated_data)
 
@@ -2764,6 +2827,13 @@ class DashboardsViewSet(
             )
 
             template_body = request.data["template"]
+            dashboard.metadata = build_dashboard_creation_metadata(
+                request,
+                template_id=template_body.get("id"),
+                creation_context=creation_context,
+            )
+            dashboard.save(update_fields=["metadata"])
+
             raw_scope = template_body.get("scope")
             if raw_scope is None or raw_scope == "":
                 template_scope_props: dict[str, str | None] = {"template_scope": None}
@@ -2839,6 +2909,7 @@ class DashboardsViewSet(
                 filters={**(template.dashboard_filters or {}), "__template_version": 1},
                 created_by=cast(User, request.user),
                 creation_mode="unlisted",
+                metadata=build_dashboard_creation_metadata(request),
             )
 
             create_from_template(
