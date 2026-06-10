@@ -20,6 +20,7 @@ import { visionQuotaLogic } from 'products/replay_vision/frontend/logics/visionQ
 import { quotaUx } from 'products/replay_vision/frontend/utils/quotaProjection'
 
 import { playerSettingsLogic } from '../player/playerSettingsLogic'
+import { sessionRecordingPlayerLogic } from '../player/sessionRecordingPlayerLogic'
 import {
     DELETE_CONFIRMATION_TEXT,
     MAX_SELECTED_RECORDINGS,
@@ -420,10 +421,19 @@ export function SessionRecordingsPlaylistTopSettings({
         handleSelectUnselectAll,
         setIsDeleteSelectedRecordingsDialogOpen,
         setIsAddToCollectionModalOpen,
+        loadCollectionsForBulkAdd,
         handleBulkMarkAsViewed,
         handleBulkMarkAsNotViewed,
     } = useActions(sessionRecordingsPlaylistLogic)
     const { featureFlags } = useValues(featureFlagLogic)
+
+    const openAddToCollectionModal = (): void => {
+        for (const playerLogic of sessionRecordingPlayerLogic.findAllMounted()) {
+            playerLogic.actions.setPause()
+        }
+        loadCollectionsForBulkAdd(null)
+        setIsAddToCollectionModalOpen(true)
+    }
 
     const recordings = type === 'filters' ? otherRecordings : pinnedRecordings
     const checked = recordings.length > 0 && selectedRecordingsIds.length === recordings.length
@@ -439,7 +449,7 @@ export function SessionRecordingsPlaylistTopSettings({
         const menuItems: LemonMenuItem[] = [
             {
                 label: 'Add to collection...',
-                onClick: () => setIsAddToCollectionModalOpen(true),
+                onClick: openAddToCollectionModal,
                 'data-attr': 'add-to-collection',
                 disabledReason: accessControlDisabledReason,
             },
