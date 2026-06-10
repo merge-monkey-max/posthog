@@ -1771,7 +1771,9 @@ def _image_cell(url: str | None, alt: str) -> str:
     """Render an image (or an empty placeholder) for a before/after table cell."""
     if not url:
         return "_(none)_"
-    return f'<img src="{url}" width="{_COMMENT_IMAGE_WIDTH}" alt="{html.escape(alt, quote=True)}">'
+    # Escape both attributes — a URL containing a quote would otherwise break out of src.
+    src = html.escape(url, quote=True)
+    return f'<img src="{src}" width="{_COMMENT_IMAGE_WIDTH}" alt="{html.escape(alt, quote=True)}">'
 
 
 _IMAGE_TABLE_HEADER = "| Snapshot | Before | After |\n| --- | --- | --- |"

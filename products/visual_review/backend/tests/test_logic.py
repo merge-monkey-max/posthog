@@ -2617,12 +2617,21 @@ class TestApprovalComment:
         # Still carries the textual summary
         assert "1 changed, 1 new, 1 removed." in body
 
-    def test_image_cell_escapes_alt_text(self):
-        cell = logic._image_cell("https://cdn.example/x", 'a"b')
+    def test_image_cell_escapes_alt_and_src(self):
+        # Both attributes are escaped so a quote in either can't break out of the tag
+        cell = logic._image_cell('https://cdn.example/x?a="b', 'a"b')
         assert 'alt="a&quot;b"' in cell
+        assert 'src="https://cdn.example/x?a=&quot;b"' in cell
 
-    def test_snapshot_name_cell_escapes_pipes(self):
-        assert logic._snapshot_name_cell("a|b") == "`a\\|b`"
+    @pytest.mark.parametrize(
+        "identifier,expected",
+        [
+            ("a|b", "`a\\|b`"),  # pipes escaped so the cell stays intact
+            ("a`b", "`ab`"),  # backticks stripped so the code span isn't closed early
+        ],
+    )
+    def test_snapshot_name_cell_escapes_markdown(self, identifier, expected):
+        assert logic._snapshot_name_cell(identifier) == expected
 
     def test_snapshot_name_cell_collapses_control_characters(self):
         # Newlines/tabs/carriage returns would otherwise break out of the table row
