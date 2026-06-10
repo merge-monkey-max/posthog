@@ -21,6 +21,7 @@ from dateutil.relativedelta import relativedelta
 from posthog.schema import (
     DateRange,
     ErrorTrackingIssueFilter,
+    ErrorTrackingOrderBy,
     ErrorTrackingQuery,
     EventPropertyFilter,
     FilterLogicalOperator,
@@ -132,7 +133,7 @@ class ErrorTrackingQueryRunnerTestsMixin:
     def setUp(self):
         super(ErrorTrackingQueryRunnerTestsMixin, self).setUp()  # type: ignore[misc] # noqa: UP008
 
-        with freeze_time("2020-01-10 12:11:00"):
+        with freeze_time("2022-01-10 12:11:00"):
             _create_person(
                 team=self.team,
                 distinct_ids=[self.distinct_id_one],
@@ -281,6 +282,38 @@ class ErrorTrackingQueryRunnerTestsMixin:
         self.assertEqual(date_to, datetime(2022, 1, 11, 12, 11, 0, tzinfo=ZoneInfo(key="UTC")))
 
     @freeze_time("2022-01-10T12:11:00")
+    def test_missing_date_from_defaults_to_seven_days(self):
+        date_from = ErrorTrackingQueryRunner.parse_relative_date_from(None)
+        self.assertEqual(date_from, datetime(2022, 1, 3, 12, 11, 0, tzinfo=ZoneInfo(key="UTC")))
+
+    @freeze_time("2022-01-10T12:11:00")
+    def test_date_to_only_window_ends_at_date_to(self):
+        runner = ErrorTrackingQueryRunner(
+            team=self.team,
+            query=ErrorTrackingQuery(
+                kind="ErrorTrackingQuery",
+                dateRange=DateRange(date_to="2021-06-01"),
+                orderBy=ErrorTrackingOrderBy.LAST_SEEN,
+                volumeResolution=1,
+            ),
+        )
+        self.assertEqual(runner.date_from, runner.date_to - timedelta(days=7))
+
+    def test_event_fetching_defaults_off(self):
+        runner = ErrorTrackingQueryRunner(
+            team=self.team,
+            query=ErrorTrackingQuery(
+                kind="ErrorTrackingQuery",
+                dateRange=DateRange(),
+                orderBy=ErrorTrackingOrderBy.LAST_SEEN,
+                volumeResolution=1,
+            ),
+        )
+        self.assertFalse(runner.query.withFirstEvent)
+        self.assertFalse(runner.query.withLastEvent)
+        self.assertTrue(runner.query.withAggregations)
+
+    @freeze_time("2022-01-10T12:11:00")
     @snapshot_clickhouse_queries
     def test_issue_grouping(self):
         results = self._calculate(issueId=self.issue_id_one, withAggregations=True)["results"]
@@ -401,7 +434,7 @@ class ErrorTrackingQueryRunnerTestsMixin:
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["id"], "684bd8ae-498f-4548-bc05-e621b5b5b9aa")
 
-    @freeze_time("2020-01-10 12:11:00")
+    @freeze_time("2022-01-10 12:11:00")
     @snapshot_clickhouse_queries
     def test_only_returns_exception_events(self):
         _create_event(
@@ -422,20 +455,32 @@ class ErrorTrackingQueryRunnerTestsMixin:
             distinct_id=self.distinct_id_one,
             event="$exception",
             team=self.team,
-            properties={"$session_id": str(uuid7()), "$exception_issue_id": self.issue_id_one},
+            properties={
+                "$session_id": str(uuid7()),
+                "$exception_issue_id": self.issue_id_one,
+                "$exception_fingerprint": self.issue_one_fingerprint,
+            },
         )
         _create_event(
             distinct_id=self.distinct_id_one,
             event="$exception",
             team=self.team,
-            properties={"$session_id": str(uuid7()), "$exception_issue_id": self.issue_id_one},
+            properties={
+                "$session_id": str(uuid7()),
+                "$exception_issue_id": self.issue_id_one,
+                "$exception_fingerprint": self.issue_one_fingerprint,
+            },
         )
         # blank string
         _create_event(
             distinct_id=self.distinct_id_one,
             event="$exception",
             team=self.team,
-            properties={"$session_id": "", "$exception_issue_id": self.issue_id_one},
+            properties={
+                "$session_id": "",
+                "$exception_issue_id": self.issue_id_one,
+                "$exception_fingerprint": self.issue_one_fingerprint,
+            },
         )
         flush_persons_and_events()
 
@@ -638,7 +683,7 @@ class ErrorTrackingQueryRunnerTestsMixin:
         results = self._calculate(groupKey="nonexistent", groupTypeIndex=0)["results"]
         self.assertEqual(len(results), 0)
 
-    @freeze_time("2020-01-10T12:11:00")
+    @freeze_time("2022-01-10T12:11:00")
     @snapshot_clickhouse_queries
     def test_first_seen_filters(self):
         cutoff_time = now() - relativedelta(hours=2)
@@ -679,11 +724,11 @@ class ErrorTrackingQueryRunnerTestsMixin:
         self.assertEqual(len(results), 1)
         self.assertEqual([r["id"] for r in results], [self.issue_id_one])
 
-    @freeze_time("2020-01-12")
+    @freeze_time("2022-01-12")
     @snapshot_clickhouse_queries
     def test_volume_aggregation_simple(self):
         results = self._calculate(
-            volumeResolution=3, dateRange=DateRange(date_from="2020-01-10", date_to="2020-01-11"), withAggregations=True
+            volumeResolution=3, dateRange=DateRange(date_from="2022-01-10", date_to="2022-01-11"), withAggregations=True
         )["results"]
         self.assertEqual(len(results), 3)
 
