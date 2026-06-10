@@ -32,6 +32,160 @@ export namespace Schemas {
     } as const;
 
     /**
+     * * `A` - absorbed
+    * `B` - internal_overage
+    * `C` - external_prepay
+     */
+    export type ProfileEnum = typeof ProfileEnum[keyof typeof ProfileEnum];
+
+
+    export const ProfileEnum = {
+      A: 'A',
+      B: 'B',
+      C: 'C',
+    } as const;
+
+    export interface AIGatewayAccount {
+      /** Billing profile: A=absorbed, B=internal overage, C=external prepay.
+
+      * `A` - absorbed
+      * `B` - internal_overage
+      * `C` - external_prepay */
+      profile: ProfileEnum;
+      /** USD overage allowance above the prepaid balance (decimal string). */
+      overage_allowance_usd: string;
+      /** Billing period identifier — e.g. 'monthly'. */
+      period: string;
+      /** RFC3339 timestamp the billing period rolls over from. */
+      period_anchor: string;
+      /**
+         * Optional rate card identifier.
+         * @nullable
+         */
+      rate_card_id?: string | null;
+    }
+
+    export interface AIGatewayKillSwitch {
+      /** Whether the rolling-hour kill switch has fired. */
+      tripped: boolean;
+      /**
+         * USD spend threshold that trips the switch (decimal string).
+         * @nullable
+         */
+      threshold_usd?: string | null;
+      /**
+         * RFC3339 timestamp the switch last tripped.
+         * @nullable
+         */
+      tripped_at?: string | null;
+    }
+
+    /**
+     * * `debit` - debit
+    * `topup` - topup
+    * `refund` - refund
+    * `adjustment` - adjustment
+     */
+    export type TransactionTypeEnum = typeof TransactionTypeEnum[keyof typeof TransactionTypeEnum];
+
+
+    export const TransactionTypeEnum = {
+      Debit: 'debit',
+      Topup: 'topup',
+      Refund: 'refund',
+      Adjustment: 'adjustment',
+    } as const;
+
+    export interface AIGatewayLedgerEntry {
+      /** Ledger entry uuid. */
+      id: string;
+      /** Kind of ledger movement.
+
+      * `debit` - debit
+      * `topup` - topup
+      * `refund` - refund
+      * `adjustment` - adjustment */
+      transaction_type: TransactionTypeEnum;
+      /** Source bucket (funding | prepaid | revenue | adjustment). */
+      source: string;
+      /** Destination bucket. */
+      destination: string;
+      /** USD amount of the movement (decimal string). */
+      amount_usd: string;
+      /**
+         * List price for a usage debit before any discount.
+         * @nullable
+         */
+      list_cost_usd?: string | null;
+      /**
+         * Idempotency key. Runner format: 'agent:<session_id>:<turn>'.
+         * @nullable
+         */
+      reference_id?: string | null;
+      /**
+         * Provider-prefixed model id.
+         * @nullable
+         */
+      model?: string | null;
+      /**
+         * Provider key (anthropic | openai | ...).
+         * @nullable
+         */
+      provider?: string | null;
+      /**
+         * Input token count.
+         * @nullable
+         */
+      input_tokens?: number | null;
+      /**
+         * Output token count.
+         * @nullable
+         */
+      output_tokens?: number | null;
+      /**
+         * End-user identifier from X-PostHog-Distinct-Id.
+         * @nullable
+         */
+      distinct_id?: string | null;
+      /** RFC3339 timestamp the entry was settled. */
+      created_at: string;
+    }
+
+    export interface AIGatewayLedgerList {
+      /** Ledger entries in newest-first order. */
+      results: AIGatewayLedgerEntry[];
+      /**
+         * Opaque cursor for the next page. Absent when there are no more rows.
+         * @nullable
+         */
+      next_cursor?: string | null;
+    }
+
+    export interface AIGatewayWallet {
+      /** PostHog team id this wallet belongs to. */
+      team_id: number;
+      /** USD available to spend right now: balance minus pending holds (decimal string). */
+      available_usd: string;
+      /** USD reserved by in-flight session holds (decimal string). */
+      pending_usd: string;
+      /** Raw ledger balance in USD before subtracting holds (decimal string). */
+      balance_usd: string;
+      /** balance_usd plus the account's overage_allowance (decimal string). */
+      spendable_usd: string;
+      /** ISO currency code. Always 'USD' at v0. */
+      currency: string;
+      /** Account policy: profile, overage, period. */
+      account: AIGatewayAccount;
+      /**
+         * Rolling-hour spend that feeds the kill switch. Omitted when billing has not computed it yet.
+         * @nullable
+         */
+      rolling_hour_usd?: string | null;
+      /** Kill-switch state — tripped/threshold/tripped_at. */
+      kill_switch: AIGatewayKillSwitch;
+    }
+
+    /**
      * * `read_write` - read_write
     * `read` - read
     * `none` - none
@@ -7120,6 +7274,586 @@ export namespace Schemas {
       uploads: UploadTarget[];
     }
 
+    export interface AgentAggregateStats {
+      /** Sessions currently in a live state (queued / running). */
+      liveCount: number;
+      /** Sessions created within the `since` window across all states. */
+      sessionsInWindowCount: number;
+      /** Sum of `usage_total.cost_total` across sessions in the window. */
+      spendInWindowUsd: number;
+      /**
+         * ISO timestamp of the most recent session update — null when there are no sessions.
+         * @nullable
+         */
+      lastActivityAt: string | null;
+      /** Sessions in `failed` state created within the window. */
+      failedInWindowCount: number;
+      /** Approval-gated tool requests across the team currently awaiting a decision. 0 on the per-application aggregate (which doesn't roll up approvals). */
+      pendingApprovalsCount: number;
+    }
+
+    /**
+     * Resolved creator (id, first_name, email) from `created_by_id`, or null if unset or the user was deleted.
+     * @nullable
+     */
+    export type AgentApplicationCreatedBy = {
+      readonly id?: number;
+      readonly first_name?: string;
+      readonly email?: string;
+    } | null;
+
+    export interface AgentApplication {
+      readonly id: string;
+      readonly team_id: number;
+      /** @maxLength 255 */
+      name: string;
+      /** @maxLength 63 */
+      slug: string;
+      description?: string;
+      /** @nullable */
+      readonly live_revision: string | null;
+      archived?: boolean;
+      /** @nullable */
+      readonly archived_at: string | null;
+      /** @nullable */
+      readonly created_by_id: number | null;
+      /**
+         * Resolved creator (id, first_name, email) from `created_by_id`, or null if unset or the user was deleted.
+         * @nullable
+         */
+      readonly created_by: AgentApplicationCreatedBy;
+      readonly created_at: string;
+      readonly updated_at: string;
+      /**
+         * Public URL to paste into the Slack app dashboard under Event Subscriptions → Request URL. Computed from `AGENT_INGRESS_PUBLIC_URL` + the agent slug. Null when the deployment has no public agent-ingress URL configured (e.g. local dev without a tunnel).
+         * @nullable
+         */
+      readonly slack_events_url: string | null;
+      /**
+         * Public URL to paste into the Slack app dashboard under Interactivity & Shortcuts → Request URL. Same source + null behaviour as `slack_events_url`.
+         * @nullable
+         */
+      readonly slack_interactivity_url: string | null;
+    }
+
+    /**
+     * * `queued` - queued
+    * `approving` - approving
+    * `dispatched` - dispatched
+    * `dispatched_failed` - dispatched_failed
+    * `rejected` - rejected
+    * `expired` - expired
+     */
+    export type AgentApprovalRequestStateEnum = typeof AgentApprovalRequestStateEnum[keyof typeof AgentApprovalRequestStateEnum];
+
+
+    export const AgentApprovalRequestStateEnum = {
+      Queued: 'queued',
+      Approving: 'approving',
+      Dispatched: 'dispatched',
+      DispatchedFailed: 'dispatched_failed',
+      Rejected: 'rejected',
+      Expired: 'expired',
+    } as const;
+
+    /**
+     * Arguments the model proposed. Frozen at intercept time.
+     */
+    export type AgentApprovalRequestProposedArgs = { [key: string]: unknown };
+
+    /**
+     * Approver-edited arguments. Present iff `approval_policy.allow_edit` was true and the approver supplied edits.
+     * @nullable
+     */
+    export type AgentApprovalRequestDecidedArgs = { [key: string]: unknown } | null;
+
+    /**
+     * Snapshot of the assistant message that emitted the call (text + thinking blocks) — what the approver sees as the model's reasoning.
+     */
+    export type AgentApprovalRequestAssistantMessage = { [key: string]: unknown };
+
+    /**
+     * Resolved approver policy (approvers, allow_edit, allow_agent_approver) at request time.
+     */
+    export type AgentApprovalRequestApproverScope = { [key: string]: unknown };
+
+    /**
+     * `{result: ...}` on a successful approved dispatch, `{error: "..."}` when the tool threw. Null until the runner has finalised.
+     * @nullable
+     */
+    export type AgentApprovalRequestDispatchOutcome = { [key: string]: unknown } | null;
+
+    export interface AgentApprovalRequest {
+      /** Approval request UUID — stable, used in /approvals/<id>/decide. */
+      id: string;
+      /** UUID of the session that proposed the gated call. */
+      session_id: string;
+      /** UUID of the parent agent application. */
+      application_id: string;
+      /** Team that owns the agent. */
+      team_id: number;
+      /** Revision the gated call was proposed against. */
+      revision_id: string;
+      /** Turn number within the session that emitted the call. */
+      turn: number;
+      /** pi-ai ToolCall.id from the original assistant message; matched into the synthetic tool_result. */
+      tool_call_id: string;
+      /** Tool id the model invoked (e.g. `@posthog/team-delete`). */
+      tool_name: string;
+      /** Arguments the model proposed. Frozen at intercept time. */
+      proposed_args: AgentApprovalRequestProposedArgs;
+      /**
+         * Approver-edited arguments. Present iff `approval_policy.allow_edit` was true and the approver supplied edits.
+         * @nullable
+         */
+      decided_args: AgentApprovalRequestDecidedArgs;
+      /** Snapshot of the assistant message that emitted the call (text + thinking blocks) — what the approver sees as the model's reasoning. */
+      assistant_message: AgentApprovalRequestAssistantMessage;
+      /** Resolved approver policy (approvers, allow_edit, allow_agent_approver) at request time. */
+      approver_scope: AgentApprovalRequestApproverScope;
+      /** Lifecycle state. `queued` = awaiting an approver; `approving` = decision landed and tool dispatch is in flight; `dispatched`/`dispatched_failed` = approved + tool ran; `rejected` = approver said no; `expired` = TTL elapsed.
+
+      * `queued` - queued
+      * `approving` - approving
+      * `dispatched` - dispatched
+      * `dispatched_failed` - dispatched_failed
+      * `rejected` - rejected
+      * `expired` - expired */
+      state: AgentApprovalRequestStateEnum;
+      /**
+         * UUID of the user who decided. Null while queued or expired.
+         * @nullable
+         */
+      decision_by: string | null;
+      /**
+         * ISO timestamp of the decision. Null while queued.
+         * @nullable
+         */
+      decision_at: string | null;
+      /**
+         * Free-form reason supplied by the approver. Optional.
+         * @nullable
+         */
+      decision_reason: string | null;
+      /**
+         * `{result: ...}` on a successful approved dispatch, `{error: "..."}` when the tool threw. Null until the runner has finalised.
+         * @nullable
+         */
+      dispatch_outcome: AgentApprovalRequestDispatchOutcome;
+      /** When the model proposed the gated call. */
+      created_at: string;
+      /** When the queued request auto-rejects if no decision arrives. */
+      expires_at: string;
+    }
+
+    export interface AgentApplicationApprovalsListResponse {
+      /** Approval requests for this application, newest first. */
+      results: AgentApprovalRequest[];
+    }
+
+    export interface AgentApplicationEnvKeyStatus {
+      key: string;
+      /** True if the key is present in the env block. The value itself is never returned. */
+      is_set: boolean;
+    }
+
+    export interface AgentApplicationEnvKeysResponse {
+      /** Names of env variables currently set on the application. Values are never returned. */
+      keys: string[];
+    }
+
+    export interface AgentApplicationPreviewTokenResponse {
+      /** HS256 JWT bound to (app, rev) with a short TTL. Attach as the `x-agent-preview-token` header (POST/DELETE) or `preview_token` query param (GET, including EventSource) when calling ingress directly. */
+      token: string;
+      /** Token TTL in seconds from issue. Clients should refresh before this elapses. */
+      expires_in: number;
+      /** Slug to use in the ingress URL — `<application_slug>-<revision_uuid_hex>`. Identifies the exact revision in the path-routing prefix. */
+      ingress_slug: string;
+      /** Per-trigger ingress URLs the caller can hit directly, derived from the revision's `spec.triggers[]`. Shape: `{<trigger_type>: {<route_name>: <absolute_url>}}`. Only includes triggers the spec actually declares. Empty when `AGENT_INGRESS_PUBLIC_URL` is unset. */
+      endpoints: unknown;
+      /** How to attach credentials to those endpoints: preview-token header/query names, the agent's `spec.auth.modes`, and a note about the live vs preview-mode gate split. Lets the caller wire auth without grepping the ingress source. */
+      auth: unknown;
+      /** Server-side alternative — `/api/projects/<team>/agent_applications/<slug>/preview-proxy/<path>` mints the JWT for you. Strips caller Authorization, so it works for public-auth agents; agents with required auth need the direct endpoints above. */
+      preview_proxy: unknown;
+    }
+
+    export interface LogEntry {
+      log_source_id: string;
+      instance_id: string;
+      timestamp: string;
+      level: string;
+      message: string;
+    }
+
+    export interface AgentApplicationSessionLogsResponse {
+      results: LogEntry[];
+    }
+
+    export interface AgentSessionUsageTotal {
+      tokens_in: number;
+      tokens_out: number;
+      cache_read: number;
+      cache_write: number;
+      cost_input: number;
+      cost_output: number;
+      cost_cache_read: number;
+      cost_cache_write: number;
+      cost_total: number;
+    }
+
+    /**
+     * * `anonymous` - anonymous
+    * `service` - service
+    * `internal` - internal
+    * `shared_secret` - shared_secret
+    * `slack` - slack
+     */
+    export type AgentSessionPrincipalKindEnum = typeof AgentSessionPrincipalKindEnum[keyof typeof AgentSessionPrincipalKindEnum];
+
+
+    export const AgentSessionPrincipalKindEnum = {
+      Anonymous: 'anonymous',
+      Service: 'service',
+      Internal: 'internal',
+      SharedSecret: 'shared_secret',
+      Slack: 'slack',
+    } as const;
+
+    export interface AgentSessionPrincipal {
+      /** What kind of principal authenticated the session start.
+
+      * `anonymous` - anonymous
+      * `service` - service
+      * `internal` - internal
+      * `shared_secret` - shared_secret
+      * `slack` - slack */
+      kind: AgentSessionPrincipalKindEnum;
+      /** Stable identifier for the principal (PAT id, slack user id, etc). Absent for anonymous sessions. */
+      id?: string;
+      /** Team the principal belongs to. Absent for anonymous sessions. */
+      team_id?: number;
+    }
+
+    /**
+     * * `queued` - queued
+    * `running` - running
+    * `completed` - completed
+    * `closed` - closed
+    * `cancelled` - cancelled
+    * `failed` - failed
+     */
+    export type AgentSessionStateEnum = typeof AgentSessionStateEnum[keyof typeof AgentSessionStateEnum];
+
+
+    export const AgentSessionStateEnum = {
+      Queued: 'queued',
+      Running: 'running',
+      Completed: 'completed',
+      Closed: 'closed',
+      Cancelled: 'cancelled',
+      Failed: 'failed',
+    } as const;
+
+    /**
+     * Trigger-specific metadata stamped at session creation. Shape varies by trigger kind; cron firings carry `{ kind: 'cron', cron_name, schedule, fired_at, manual? }`. Render this on session-detail so the operator can tell at a glance that a session was fired by which cron / when.
+     * @nullable
+     */
+    export type AgentSessionSummaryTriggerMetadata = { [key: string]: unknown } | null;
+
+    export interface AgentSessionSummary {
+      usage_total: AgentSessionUsageTotal;
+      principal: AgentSessionPrincipal | null;
+      id: string;
+      application_id: string;
+      revision_id: string;
+      state: AgentSessionStateEnum;
+      /** @nullable */
+      external_key: string | null;
+      /**
+         * Trigger-specific metadata stamped at session creation. Shape varies by trigger kind; cron firings carry `{ kind: 'cron', cron_name, schedule, fired_at, manual? }`. Render this on session-detail so the operator can tell at a glance that a session was fired by which cron / when.
+         * @nullable
+         */
+      trigger_metadata?: AgentSessionSummaryTriggerMetadata;
+      /** Count of messages in the conversation — the full transcript ships on the detail endpoint. */
+      turns: number;
+      /**
+         * Last assistant text (~120 chars). Null for sessions with no assistant turns yet.
+         * @nullable
+         */
+      preview: string | null;
+      retry_count: number;
+      created_at: string;
+      updated_at: string;
+    }
+
+    export interface AgentApplicationSessionsListResponse {
+      results: AgentSessionSummary[];
+      /** Total matching sessions before pagination. */
+      count: number;
+    }
+
+    /**
+     * Trigger-specific metadata stamped at session creation. Shape varies by trigger kind; cron firings carry `{ kind: 'cron', cron_name, schedule, fired_at, manual? }`. Render this on session-detail so the operator can tell at a glance that a session was fired by which cron / when.
+     * @nullable
+     */
+    export type AgentApplicationSessionsRetrieveResponseTriggerMetadata = { [key: string]: unknown } | null;
+
+    export type AgentConversationUserMessageRole = typeof AgentConversationUserMessageRole[keyof typeof AgentConversationUserMessageRole];
+
+
+    export const AgentConversationUserMessageRole = {
+      User: 'user',
+    } as const;
+
+    export interface AgentConversationUserMessage {
+      role: AgentConversationUserMessageRole;
+      /** String shorthand, or array of {type:'text'|'image', ...} parts. */
+      content: unknown;
+      /** Epoch milliseconds. */
+      timestamp: number;
+    }
+
+    export type AgentConversationAssistantMessageRole = typeof AgentConversationAssistantMessageRole[keyof typeof AgentConversationAssistantMessageRole];
+
+
+    export const AgentConversationAssistantMessageRole = {
+      Assistant: 'assistant',
+    } as const;
+
+    /**
+     * * `stop` - stop
+    * `length` - length
+    * `toolUse` - toolUse
+    * `error` - error
+    * `aborted` - aborted
+     */
+    export type StopReasonEnum = typeof StopReasonEnum[keyof typeof StopReasonEnum];
+
+
+    export const StopReasonEnum = {
+      Stop: 'stop',
+      Length: 'length',
+      ToolUse: 'toolUse',
+      Error: 'error',
+      Aborted: 'aborted',
+    } as const;
+
+    export type AgentConversationAssistantMessageUsage = { [key: string]: unknown };
+
+    export interface AgentConversationAssistantMessage {
+      role: AgentConversationAssistantMessageRole;
+      /** Array of text/thinking/toolCall parts. */
+      content: unknown[];
+      /** Epoch milliseconds. */
+      timestamp: number;
+      api?: string;
+      provider?: string;
+      model?: string;
+      usage?: AgentConversationAssistantMessageUsage;
+      stopReason?: StopReasonEnum;
+      errorMessage?: string;
+    }
+
+    export type AgentConversationToolResultMessageRole = typeof AgentConversationToolResultMessageRole[keyof typeof AgentConversationToolResultMessageRole];
+
+
+    export const AgentConversationToolResultMessageRole = {
+      ToolResult: 'toolResult',
+    } as const;
+
+    export interface AgentConversationToolResultMessage {
+      role: AgentConversationToolResultMessageRole;
+      toolCallId: string;
+      toolName: string;
+      /** Array of {type:'text'|'image', ...} parts. */
+      content: unknown[];
+      isError: boolean;
+      /** Epoch milliseconds. */
+      timestamp: number;
+    }
+
+    export type AgentConversationMessage = AgentConversationUserMessage | AgentConversationAssistantMessage | AgentConversationToolResultMessage;
+
+    export interface AgentApplicationSessionsRetrieveResponse {
+      usage_total: AgentSessionUsageTotal;
+      principal: AgentSessionPrincipal | null;
+      id: string;
+      application_id: string;
+      revision_id: string;
+      team_id: number;
+      /** @nullable */
+      external_key: string | null;
+      /**
+         * Trigger-specific metadata stamped at session creation. Shape varies by trigger kind; cron firings carry `{ kind: 'cron', cron_name, schedule, fired_at, manual? }`. Render this on session-detail so the operator can tell at a glance that a session was fired by which cron / when.
+         * @nullable
+         */
+      trigger_metadata?: AgentApplicationSessionsRetrieveResponseTriggerMetadata;
+      state: AgentSessionStateEnum;
+      /** Full transcript, or the trailing `last_n` messages if `?last_n=` was supplied. */
+      conversation: AgentConversationMessage[];
+      /** Messages that arrived while a turn was in flight; drained into `conversation` at the start of the next turn. */
+      pending_inputs: AgentConversationMessage[];
+      /** Times the janitor has re-queued this session after a stuck-running detection. */
+      retry_count: number;
+      created_at: string;
+      updated_at: string;
+      /** True when `?last_n=` was supplied AND the full conversation exceeded it. */
+      conversation_trimmed: boolean;
+      /** Total messages in the untrimmed conversation. Present only when `conversation_trimmed=true`. */
+      conversation_total_turns?: number;
+    }
+
+    export interface AgentApprovalsDecideResponse {
+      /** Always `true` on a successful decision. */
+      ok: boolean;
+      /** The approval row's new state — `approving` for approve, `rejected` for reject. */
+      state: string;
+    }
+
+    /**
+     * * `assistant` - assistant
+     */
+    export type AgentConversationAssistantMessageRoleEnum = typeof AgentConversationAssistantMessageRoleEnum[keyof typeof AgentConversationAssistantMessageRoleEnum];
+
+
+    export const AgentConversationAssistantMessageRoleEnum = {
+      Assistant: 'assistant',
+    } as const;
+
+    /**
+     * * `toolResult` - toolResult
+     */
+    export type AgentConversationToolResultMessageRoleEnum = typeof AgentConversationToolResultMessageRoleEnum[keyof typeof AgentConversationToolResultMessageRoleEnum];
+
+
+    export const AgentConversationToolResultMessageRoleEnum = {
+      ToolResult: 'toolResult',
+    } as const;
+
+    /**
+     * * `user` - user
+     */
+    export type AgentConversationUserMessageRoleEnum = typeof AgentConversationUserMessageRoleEnum[keyof typeof AgentConversationUserMessageRoleEnum];
+
+
+    export const AgentConversationUserMessageRoleEnum = {
+      User: 'user',
+    } as const;
+
+    /**
+     * Trigger-specific metadata stamped at session creation. Shape varies by trigger kind; cron firings carry `{ kind: 'cron', cron_name, schedule, fired_at, manual? }`. Render this on session-detail so the operator can tell at a glance that a session was fired by which cron / when.
+     * @nullable
+     */
+    export type AgentFleetLiveSessionSummaryTriggerMetadata = { [key: string]: unknown } | null;
+
+    export interface AgentFleetLiveSessionSummary {
+      usage_total: AgentSessionUsageTotal;
+      principal: AgentSessionPrincipal | null;
+      id: string;
+      application_id: string;
+      revision_id: string;
+      team_id: number;
+      state: AgentSessionStateEnum;
+      /** @nullable */
+      external_key: string | null;
+      /**
+         * Trigger-specific metadata stamped at session creation. Shape varies by trigger kind; cron firings carry `{ kind: 'cron', cron_name, schedule, fired_at, manual? }`. Render this on session-detail so the operator can tell at a glance that a session was fired by which cron / when.
+         * @nullable
+         */
+      trigger_metadata?: AgentFleetLiveSessionSummaryTriggerMetadata;
+      /** Messages in the conversation so far. */
+      turns: number;
+      /**
+         * Last assistant text (~120 chars). Null when no assistant turns yet.
+         * @nullable
+         */
+      preview: string | null;
+      created_at: string;
+      updated_at: string;
+    }
+
+    export interface AgentFleetLiveSessionsResponse {
+      results: AgentFleetLiveSessionSummary[];
+    }
+
+    export interface AgentMemoryFile {
+      /** Full markdown body. */
+      content: string;
+    }
+
+    export interface AgentMemoryHeader {
+      /** Relative path within the agent's memory, e.g. 'incidents/db.md'. */
+      path: string;
+      /** One-line summary from the file's frontmatter. */
+      description: string;
+      /** Frontmatter tags (lowercase a-z 0-9 _ - only). */
+      tags: string[];
+      /**
+         * ISO-8601 timestamp stamped on create. Null for files written before this field was introduced.
+         * @nullable
+         */
+      created_at: string | null;
+      /**
+         * ISO-8601 timestamp stamped on every write.
+         * @nullable
+         */
+      updated_at: string | null;
+    }
+
+    export interface AgentMemoryListResponse {
+      /** Number of entries returned. */
+      count: number;
+      /** Headers (frontmatter only) — no file bodies. Use the read endpoint for the body. */
+      entries: AgentMemoryHeader[];
+    }
+
+    export interface AgentMemorySearchResult {
+      path: string;
+      description: string;
+      tags: string[];
+      /** BM25 relevance score. */
+      score: number;
+      /**
+         * Body snippet around the earliest match. Null when only the header matched.
+         * @nullable
+         */
+      snippet: string | null;
+    }
+
+    export interface AgentMemorySearchResponse {
+      /** The original search cue, echoed back. */
+      cue: string;
+      count: number;
+      results: AgentMemorySearchResult[];
+    }
+
+    /**
+     * Folder tree rooted at the agent's memory prefix. Each node is {name, type: 'folder'|'file', path?, description?, tags?, children?}.
+     */
+    export type AgentMemoryTreeResponseRoot = { [key: string]: unknown };
+
+    export interface AgentMemoryTreeResponse {
+      /** Folder tree rooted at the agent's memory prefix. Each node is {name, type: 'folder'|'file', path?, description?, tags?, children?}. */
+      root: AgentMemoryTreeResponseRoot;
+    }
+
+    /**
+     * Body shape for AgentMemoryViewSet.write_file (create).
+     */
+    export interface AgentMemoryWriteRequest {
+      /** Where to store the file. Lowercase a-z 0-9 _ - / only, must end in .md. */
+      path: string;
+      /**
+         * One-line summary, max 280 chars. Surfaces in list/search results.
+         * @maxLength 280
+         */
+      description: string;
+      /** Full markdown body. */
+      content: string;
+      /** Optional flat tags for search ranking. Lowercase a-z 0-9 _ - only. */
+      tags?: string[];
+    }
+
     /**
      * * `product_analytics` - product_analytics
     * `sql` - sql
@@ -7151,6 +7885,372 @@ export namespace Schemas {
       Sandbox: 'sandbox',
       UserInterview: 'user_interview',
     } as const;
+
+    export type AgentNativeToolEntrySchema = { [key: string]: unknown };
+
+    export interface AgentNativeToolEntry {
+      id: string;
+      schema: AgentNativeToolEntrySchema;
+    }
+
+    export interface AgentNativeToolsListResponse {
+      tools: AgentNativeToolEntry[];
+    }
+
+    export type AgentRevisionSpecTriggersItem = {
+      type: 'slack';
+      config: {
+      channel_id?: string;
+      mention_only: boolean;
+      auto_resume_threads: boolean;
+      allow_workspace_participants: boolean;
+      ack_reaction?: string;
+      trusted_workspaces: string[] | '*';
+    };
+    } | {
+      type: 'webhook';
+      config: {
+      path: string;
+      secret?: string;
+    };
+    } | {
+      type: 'cron';
+      config: {
+      /** @minLength 1 */
+      name: string;
+      /** @minLength 1 */
+      schedule: string;
+      timezone?: string;
+      /**
+         * @minLength 1
+         * @maxLength 4096
+         */
+      prompt: string;
+      external_key?: string;
+      catch_up?: 'all' | 'most_recent' | 'skip';
+      /**
+         * @minimum 1
+         * @maximum 604800
+         */
+      max_catch_up_age_seconds?: number;
+    };
+    } | {
+      type: 'chat';
+      config: {
+      require_auth: boolean;
+    };
+    } | {
+      type: 'mcp';
+      config: { [key: string]: unknown };
+    };
+
+    export type AgentRevisionSpecToolsItem = {
+      kind: 'native';
+      id: string;
+      requires_approval?: boolean;
+      approval_policy?: {
+      /** @minItems 1 */
+      approvers?: ('team_admins' | 'session_principal')[];
+      allow_edit?: boolean;
+      /**
+         * @minimum 60000
+         * @maximum 604800000
+         */
+      ttl_ms?: number;
+      allow_agent_approver?: boolean;
+    };
+    } | {
+      kind: 'custom';
+      id: string;
+      path: string;
+      requires_approval?: boolean;
+      approval_policy?: {
+      /** @minItems 1 */
+      approvers?: ('team_admins' | 'session_principal')[];
+      allow_edit?: boolean;
+      /**
+         * @minimum 60000
+         * @maximum 604800000
+         */
+      ttl_ms?: number;
+      allow_agent_approver?: boolean;
+    };
+    } | {
+      kind: 'custom_template';
+      from_template: string;
+      alias: string;
+      /** @minimum 0 */
+      version?: number;
+    } | {
+      kind: 'client';
+      /** @minLength 1 */
+      id: string;
+      /** @minLength 1 */
+      description: string;
+      args_schema?: { [key: string]: unknown };
+      required?: boolean;
+      /**
+         * @minimum 1
+         * @maximum 600000
+         */
+      timeout_ms?: number;
+      interactive?: boolean;
+    };
+
+    export type AgentRevisionSpecMcpsItemAuth = {
+      integration?: string;
+    };
+
+    export type AgentRevisionSpecMcpsItemHeaders = {[key: string]: string};
+
+    export type AgentRevisionSpecMcpsItemToolsItem = string | {
+      /** @minLength 1 */
+      name: string;
+      requires_approval?: boolean;
+      approval_policy?: {
+      /** @minItems 1 */
+      approvers?: ('team_admins' | 'session_principal')[];
+      allow_edit?: boolean;
+      /**
+         * @minimum 60000
+         * @maximum 604800000
+         */
+      ttl_ms?: number;
+      allow_agent_approver?: boolean;
+    };
+    };
+
+    export type AgentRevisionSpecMcpsItem = {
+      /** @minLength 1 */
+      id: string;
+      url: string;
+      auth?: AgentRevisionSpecMcpsItemAuth;
+      secrets?: string[];
+      headers?: AgentRevisionSpecMcpsItemHeaders;
+      tools?: AgentRevisionSpecMcpsItemToolsItem[];
+    };
+
+    export type AgentRevisionSpecSkillsItem = {
+      id: string;
+      path: string;
+      description?: string;
+      from_template?: string;
+      alias?: string;
+      /** @minimum 0 */
+      version?: number;
+    };
+
+    export type AgentRevisionSpecLimits = {
+      /**
+         * @maximum 2147483647
+         * @exclusiveMinimum 0
+         */
+      max_turns: number;
+      /**
+         * @maximum 2147483647
+         * @exclusiveMinimum 0
+         */
+      max_tool_calls: number;
+      /**
+         * @maximum 2147483647
+         * @exclusiveMinimum 0
+         */
+      max_wall_seconds: number;
+      /**
+         * @maximum 200000
+         * @exclusiveMinimum 0
+         */
+      max_output_tokens?: number;
+    };
+
+    export type AgentRevisionSpecAuthModesItem = {
+      type: 'public';
+      acknowledge_public_exposure: true;
+    } | {
+      type: 'oauth';
+      /** @minLength 1 */
+      issuer: string;
+      scopes?: string[];
+    } | {
+      type: 'pat';
+    } | {
+      type: 'jwt';
+      /** @minLength 1 */
+      issuer_secret_ref: string;
+    } | {
+      type: 'shared_secret';
+      /** @minLength 1 */
+      header: string;
+    } | {
+      type: 'posthog_internal';
+    };
+
+    export type AgentRevisionSpecAuth = {
+      modes?: AgentRevisionSpecAuthModesItem[];
+    };
+
+    export type AgentRevisionSpecReasoning = typeof AgentRevisionSpecReasoning[keyof typeof AgentRevisionSpecReasoning];
+
+
+    export const AgentRevisionSpecReasoning = {
+      Minimal: 'minimal',
+      Low: 'low',
+      Medium: 'medium',
+      High: 'high',
+      Xhigh: 'xhigh',
+    } as const;
+
+    export type AgentRevisionSpec = {
+      /** @minLength 1 */
+      model: string;
+      triggers: AgentRevisionSpecTriggersItem[];
+      tools: AgentRevisionSpecToolsItem[];
+      mcps: AgentRevisionSpecMcpsItem[];
+      skills: AgentRevisionSpecSkillsItem[];
+      integrations: string[];
+      secrets: string[];
+      limits: AgentRevisionSpecLimits;
+      entrypoint: string;
+      auth: AgentRevisionSpecAuth;
+      reasoning?: AgentRevisionSpecReasoning;
+    };
+
+    /**
+     * Resolved creator (id, first_name, email) from `created_by_id`, or null if unset or the user was deleted.
+     * @nullable
+     */
+    export type AgentRevisionCreatedBy = {
+      readonly id?: number;
+      readonly first_name?: string;
+      readonly email?: string;
+    } | null;
+
+    /**
+     * * `draft` - draft
+    * `ready` - ready
+    * `live` - live
+    * `archived` - archived
+     */
+    export type AgentRevisionStateEnum = typeof AgentRevisionStateEnum[keyof typeof AgentRevisionStateEnum];
+
+
+    export const AgentRevisionStateEnum = {
+      Draft: 'draft',
+      Ready: 'ready',
+      Live: 'live',
+      Archived: 'archived',
+    } as const;
+
+    export interface AgentRevision {
+      readonly id: string;
+      readonly application: string;
+      /** @nullable */
+      parent_revision?: string | null;
+      readonly state: AgentRevisionStateEnum;
+      bundle_uri?: string;
+      /** @nullable */
+      readonly bundle_sha256: string | null;
+      spec?: AgentRevisionSpec;
+      /** @nullable */
+      readonly created_by_id: number | null;
+      /**
+         * Resolved creator (id, first_name, email) from `created_by_id`, or null if unset or the user was deleted.
+         * @nullable
+         */
+      readonly created_by: AgentRevisionCreatedBy;
+      readonly created_at: string;
+      readonly updated_at: string;
+    }
+
+    export interface AgentRevisionCronFireRequest {
+      /** `name` of the cron trigger in `spec.triggers[]` to fire. */
+      cron_name: string;
+      /**
+         * Stable client-supplied id so repeated clicks of the same UI 'Fire now' button resolve to the same session id rather than firing twice. The janitor keys dedupe off `cron-manual:<rev>:<name>:<request_id>`. Omit to fire unconditionally — every call generates a fresh UUID.
+         * @nullable
+         */
+      request_id?: string | null;
+    }
+
+    export interface AgentRevisionCronFireResponse {
+      ok: boolean;
+      /** ID of the session the cron firing created (or returned, on dedupe). */
+      session_id: string;
+      /** ISO-8601 timestamp the firing was attributed to. */
+      fired_at: string;
+      /** Composed dedupe key — `cron-manual:<rev>:<name>:<request_id>`. Returned so the UI can correlate. */
+      idempotency_key: string;
+      /** The request id the firing used (echoed back, or freshly minted). */
+      request_id: string;
+    }
+
+    export interface AgentRevisionSlackManifestResponse {
+      revision_id: string;
+      /** Slack app manifest (JSON) ready to paste into https://api.slack.com/apps?new_app=1 → 'From an app manifest'. Scopes and event subscriptions are derived from the agent's slack trigger config + tools. */
+      manifest: unknown;
+      /** Reminders the manifest can't enforce (e.g. invite the bot to its channels). */
+      notes: string[];
+      /**
+         * The Event Subscriptions Request URL baked into the manifest.
+         * @nullable
+         */
+      events_url: string | null;
+      /**
+         * The Interactivity Request URL (used by approval-gated tools).
+         * @nullable
+         */
+      interactivity_url: string | null;
+    }
+
+    export interface AgentRevisionSystemPromptResponse {
+      /** UUID of the revision the prompt was rendered for. */
+      revision_id: string;
+      /** Active framework preamble version. Bumps when the platform's `# Platform guidance` content changes meaningfully (decision rules, sections renamed, behavioural defaults flipped). Authors can pin to a specific version via `spec.framework_prompt.version_pin`. */
+      framework_prompt_version: number;
+      /** Fully-assembled system prompt the runner would pass to pi-ai for a session against this revision. Concatenates the platform framework preamble, the bundle's `agent.md` (or `spec.entrypoint`), and the skills index. Inspect before promotion to confirm the model will see what you expect — see docs/agent-platform/plans/framework-system-prompt.md §4. */
+      system_prompt: string;
+    }
+
+    export interface AgentRevisionValidationError {
+      code: string;
+      message: string;
+      pointer: string;
+    }
+
+    export interface AgentRevisionValidateResponse {
+      ok: boolean;
+      revision_id: string;
+      revision_state: string;
+      errors: AgentRevisionValidationError[];
+      resolved_natives: string[];
+    }
+
+    export interface AgentTableHeader {
+      /** Table name. */
+      name: string;
+      /** Object size in bytes. */
+      size: number;
+    }
+
+    export type AgentTableRowsResponseRowsItem = { [key: string]: unknown };
+
+    export interface AgentTableRowsResponse {
+      name: string;
+      /** Total rows in the table. */
+      total: number;
+      /** Rows in this response (capped by limit). */
+      returned: number;
+      limit: number;
+      /** The rows (arbitrary JSON objects). */
+      rows: AgentTableRowsResponseRowsItem[];
+    }
+
+    export interface AgentTablesListResponse {
+      /** Number of tables. */
+      count: number;
+      /** Tabular-reference tables for this agent (the @posthog/table-* JSONL tables). */
+      tables: AgentTableHeader[];
+    }
 
     export interface AggregatedSpanRow {
       avg_duration_nano: number;
@@ -7903,17 +9003,6 @@ export namespace Schemas {
       TimeDecay: 'time_decay',
       PositionBased: 'position_based',
     } as const;
-
-    export interface Author {
-      /** Login handle of the pull request author. */
-      handle: string;
-      /** Human-readable name; equals the handle in v1. */
-      display_name: string;
-      /** URL of the author's avatar image. */
-      avatar_url: string;
-      /** True if the author is a bot (handle ends in [bot] or is a known bot). */
-      is_bot: boolean;
-    }
 
     export type AutocompleteCompletionItemKind = typeof AutocompleteCompletionItemKind[keyof typeof AutocompleteCompletionItemKind];
 
@@ -10239,17 +11328,6 @@ export namespace Schemas {
       Other: 'other',
     } as const;
 
-    export interface CICardSummary {
-      /** Count of open pull requests. */
-      open_prs: number;
-      /** Distinct repositories with at least one open pull request. */
-      repos: number;
-      /** Open, non-draft, non-bot pull requests older than 7 days. */
-      stuck: number;
-      /** Open pull requests with at least one failing latest CI run. May lag until the workflow_run webhook settles late completions. */
-      failing_ci: number;
-    }
-
     export interface CIMDVerificationToken {
       readonly id: string;
       /** @maxLength 40 */
@@ -10280,17 +11358,6 @@ export namespace Schemas {
       readonly last_used_at: string | null;
       /** Plaintext token, only returned on creation */
       readonly value: string;
-    }
-
-    export interface CIStatusRollup {
-      /** Distinct workflows run on the PR's head SHA. */
-      runs: number;
-      /** Latest runs that completed with conclusion 'success'. */
-      passing: number;
-      /** Latest runs that completed with conclusion 'failure' or 'timed_out'. */
-      failing: number;
-      /** Latest runs not yet completed (queued or in progress). */
-      pending: number;
     }
 
     export interface EventsHeatMapColumnAggregationResult {
@@ -10946,6 +12013,14 @@ export namespace Schemas {
       readonly person: ClickhouseEventPerson;
       readonly elements: readonly EventElement[];
       readonly elements_chain: string;
+    }
+
+    /**
+     * Body shape for POST /revisions/<id>/clone_from/ — copy every file
+    from `source_revision_id` into this (draft) revision.
+     */
+    export interface CloneFromRequest {
+      source_revision_id: string;
     }
 
     export interface DiffCluster {
@@ -13717,6 +14792,40 @@ export namespace Schemas {
     }
 
     /**
+     * Approver-edited tool arguments. Only honoured when the tool's `approval_policy.allow_edit` is `true`; otherwise the janitor returns 422.
+     */
+    export type DecideApprovalRequestEditedArgs = { [key: string]: unknown };
+
+    /**
+     * * `approve` - approve
+    * `reject` - reject
+     */
+    export type DecisionEnum = typeof DecisionEnum[keyof typeof DecisionEnum];
+
+
+    export const DecisionEnum = {
+      Approve: 'approve',
+      Reject: 'reject',
+    } as const;
+
+    /**
+     * Body shape for POST /agent_applications/<id>/approvals/<approval_id>/decide/.
+
+    See docs/agent-platform/plans/approval-gated-tools.md.
+     */
+    export interface DecideApprovalRequest {
+      /** The approver's decision. `approve` runs the tool platform-side with the (possibly edited) args; `reject` records a terminal rejection and wakes the session with a synthetic rejected tool_result.
+
+      * `approve` - approve
+      * `reject` - reject */
+      decision: DecisionEnum;
+      /** Approver-edited tool arguments. Only honoured when the tool's `approval_policy.allow_edit` is `true`; otherwise the janitor returns 422. */
+      edited_args?: DecideApprovalRequestEditedArgs;
+      /** Free-form approver note. Surfaces in the session's synthetic tool_result so the model can communicate the reason back to the user. */
+      reason?: string;
+    }
+
+    /**
      * * `bayesian` - Bayesian
     * `frequentist` - Frequentist
      */
@@ -14905,20 +16014,6 @@ export namespace Schemas {
     export const EngineEnum = {
       Duckdb: 'duckdb',
       Postgres: 'postgres',
-    } as const;
-
-    /**
-     * * `open` - OPEN
-    * `closed` - CLOSED
-    * `merged` - MERGED
-     */
-    export type EngineeringAnalyticsPRStateEnum = typeof EngineeringAnalyticsPRStateEnum[keyof typeof EngineeringAnalyticsPRStateEnum];
-
-
-    export const EngineeringAnalyticsPRStateEnum = {
-      Open: 'open',
-      Closed: 'closed',
-      Merged: 'merged',
     } as const;
 
     /**
@@ -22827,20 +23922,6 @@ export namespace Schemas {
       SetConfigOption: 'set_config_option',
     } as const;
 
-    /**
-     * * `precise` - PRECISE
-    * `coarse` - COARSE
-    * `partial` - PARTIAL
-     */
-    export type MetricQualityEnum = typeof MetricQualityEnum[keyof typeof MetricQualityEnum];
-
-
-    export const MetricQualityEnum = {
-      Precise: 'precise',
-      Coarse: 'coarse',
-      Partial: 'partial',
-    } as const;
-
     export interface MinimalPerson {
       /** Numeric person ID. */
       readonly id: number;
@@ -22909,6 +23990,17 @@ export namespace Schemas {
       Full: 'full',
       Custom: 'custom',
     } as const;
+
+    /**
+     * Body shape for POST /revisions/clone_from/ — atomically create a new
+    draft revision under `application_id` and clone its initial bundle from
+    `source_revision_id`. Convenience for the "edit live" flow so the MCP
+    doesn't have to do create-then-clone-from in two calls.
+     */
+    export interface NewDraftRevisionRequest {
+      application_id: string;
+      source_revision_id: string;
+    }
 
     /**
      * * `table` - Table
@@ -23670,97 +24762,6 @@ export namespace Schemas {
       NeedsAttention: 'needs_attention',
     } as const;
 
-    export interface RepoRef {
-      /** Code host provider, e.g. 'github'. */
-      provider: string;
-      /** Repository owner or organization. */
-      owner: string;
-      /** Repository name. */
-      name: string;
-    }
-
-    export interface PullRequest {
-      /** The pull request author. */
-      author: Author;
-      /** Repository the pull request belongs to. */
-      repo: RepoRef;
-      /** GitHub pull request id. */
-      id: number;
-      /** Pull request number within the repository. */
-      number: number;
-      /** Pull request title. */
-      title: string;
-      /** Derived state: 'open', 'closed', or 'merged'.
-
-      * `open` - OPEN
-      * `closed` - CLOSED
-      * `merged` - MERGED */
-      state: EngineeringAnalyticsPRStateEnum;
-      /** True if the pull request is a draft. */
-      is_draft: boolean;
-      /** When the pull request was opened. */
-      created_at: string;
-      /**
-         * When the pull request was merged, or null.
-         * @nullable
-         */
-      merged_at: string | null;
-      /**
-         * When the pull request was closed, or null.
-         * @nullable
-         */
-      closed_at: string | null;
-    }
-
-    /**
-     * * `opened` - OPENED
-    * `ci_started` - CI_STARTED
-    * `ci_finished` - CI_FINISHED
-    * `merged` - MERGED
-    * `closed` - CLOSED
-     */
-    export type PRLifecycleEventKindEnum = typeof PRLifecycleEventKindEnum[keyof typeof PRLifecycleEventKindEnum];
-
-
-    export const PRLifecycleEventKindEnum = {
-      Opened: 'opened',
-      CiStarted: 'ci_started',
-      CiFinished: 'ci_finished',
-      Merged: 'merged',
-      Closed: 'closed',
-    } as const;
-
-    export interface PRLifecycleEvent {
-      /** Event kind: opened, ci_started, ci_finished, merged, or closed.
-
-      * `opened` - OPENED
-      * `ci_started` - CI_STARTED
-      * `ci_finished` - CI_FINISHED
-      * `merged` - MERGED
-      * `closed` - CLOSED */
-      kind: PRLifecycleEventKindEnum;
-      /** When the event occurred. */
-      at: string;
-      /**
-         * Optional detail, e.g. workflow name and conclusion for CI events.
-         * @nullable
-         */
-      detail?: string | null;
-    }
-
-    export interface PRLifecycle {
-      /** The pull request header. */
-      pull_request: PullRequest;
-      /** Lifecycle events ordered by time. */
-      events: PRLifecycleEvent[];
-      /** Always 'partial' — CI events only; reviews and comments are not yet available.
-
-      * `precise` - PRECISE
-      * `coarse` - COARSE
-      * `partial` - PARTIAL */
-      metric_quality?: MetricQualityEnum;
-    }
-
     export interface PaginatedAccountList {
       count: number;
       /** @nullable */
@@ -23795,6 +24796,24 @@ export namespace Schemas {
       /** @nullable */
       previous?: string | null;
       results: ActivityLog[];
+    }
+
+    export interface PaginatedAgentApplicationList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: AgentApplication[];
+    }
+
+    export interface PaginatedAgentRevisionList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: AgentRevision[];
     }
 
     export interface PaginatedAlertList {
@@ -25888,79 +26907,6 @@ export namespace Schemas {
       results: SignalSourceConfig[];
     }
 
-    /**
-     * Headline outcome from the summary: `{success: bool, description: string}` or null if the summary did not record one. Useful for quickly classifying a session as success/failure.
-     * @nullable
-     */
-    export type SingleSessionSummaryMinimalSessionOutcome = {
-      readonly success?: boolean;
-      readonly description?: string;
-    } | null;
-
-    /**
-     * Optional context passed to the summary at generation time (e.g. `focus_area`).
-     * @nullable
-     */
-    export type SingleSessionSummaryMinimalExtraSummaryContext = {
-      readonly focus_area?: string;
-    } | null;
-
-    /**
-     * Lightweight projection for list endpoints — omits the full `summary` JSON (~50 KB per row).
-     */
-    export interface SingleSessionSummaryMinimal {
-      readonly id: string;
-      /** Session replay ID */
-      readonly session_id: string;
-      /**
-         * Distinct ID of the session's user
-         * @nullable
-         */
-      readonly distinct_id: string | null;
-      /**
-         * Session start time
-         * @nullable
-         */
-      readonly session_start_time: string | null;
-      /**
-         * Session duration in seconds
-         * @nullable
-         */
-      readonly session_duration: number | null;
-      /**
-         * Headline outcome from the summary: `{success: bool, description: string}` or null if the summary did not record one. Useful for quickly classifying a session as success/failure.
-         * @nullable
-         */
-      readonly session_outcome: SingleSessionSummaryMinimalSessionOutcome;
-      /** Number of exception event IDs surfaced by this summary (capped at 100). */
-      readonly exception_count: number;
-      /** True if the summary surfaced any exception events. */
-      readonly has_exceptions: boolean;
-      /**
-         * LLM model identifier that generated this summary, if recorded in run metadata.
-         * @nullable
-         */
-      readonly model_used: string | null;
-      /** True if the summary was produced with video-based visual confirmation (the rasterized-recording path). */
-      readonly visual_confirmation: boolean;
-      /**
-         * Optional context passed to the summary at generation time (e.g. `focus_area`).
-         * @nullable
-         */
-      readonly extra_summary_context: SingleSessionSummaryMinimalExtraSummaryContext;
-      readonly created_at: string;
-      readonly created_by: UserBasic | null;
-    }
-
-    export interface PaginatedSingleSessionSummaryMinimalList {
-      count: number;
-      /** @nullable */
-      next?: string | null;
-      /** @nullable */
-      previous?: string | null;
-      results: SingleSessionSummaryMinimal[];
-    }
-
     export interface SnapshotHistoryEntry {
       current_artifact?: Artifact | null;
       run_id: string;
@@ -27927,6 +28873,309 @@ export namespace Schemas {
     export interface PatchedAddPersonsToStaticCohortRequest {
       /** List of person UUIDs to add to the cohort */
       person_ids?: string[];
+    }
+
+    /**
+     * Resolved creator (id, first_name, email) from `created_by_id`, or null if unset or the user was deleted.
+     * @nullable
+     */
+    export type PatchedAgentApplicationCreatedBy = {
+      readonly id?: number;
+      readonly first_name?: string;
+      readonly email?: string;
+    } | null;
+
+    export interface PatchedAgentApplication {
+      readonly id?: string;
+      readonly team_id?: number;
+      /** @maxLength 255 */
+      name?: string;
+      /** @maxLength 63 */
+      slug?: string;
+      description?: string;
+      /** @nullable */
+      readonly live_revision?: string | null;
+      archived?: boolean;
+      /** @nullable */
+      readonly archived_at?: string | null;
+      /** @nullable */
+      readonly created_by_id?: number | null;
+      /**
+         * Resolved creator (id, first_name, email) from `created_by_id`, or null if unset or the user was deleted.
+         * @nullable
+         */
+      readonly created_by?: PatchedAgentApplicationCreatedBy;
+      readonly created_at?: string;
+      readonly updated_at?: string;
+      /**
+         * Public URL to paste into the Slack app dashboard under Event Subscriptions → Request URL. Computed from `AGENT_INGRESS_PUBLIC_URL` + the agent slug. Null when the deployment has no public agent-ingress URL configured (e.g. local dev without a tunnel).
+         * @nullable
+         */
+      readonly slack_events_url?: string | null;
+      /**
+         * Public URL to paste into the Slack app dashboard under Interactivity & Shortcuts → Request URL. Same source + null behaviour as `slack_events_url`.
+         * @nullable
+         */
+      readonly slack_interactivity_url?: string | null;
+    }
+
+    /**
+     * Body shape for AgentMemoryViewSet.update_file. Omitted fields preserve the existing value.
+     */
+    export interface PatchedAgentMemoryUpdateRequest {
+      /** @maxLength 280 */
+      description?: string;
+      content?: string;
+      tags?: string[];
+    }
+
+    export type PatchedAgentRevisionSpecTriggersItem = {
+      type: 'slack';
+      config: {
+      channel_id?: string;
+      mention_only: boolean;
+      auto_resume_threads: boolean;
+      allow_workspace_participants: boolean;
+      ack_reaction?: string;
+      trusted_workspaces: string[] | '*';
+    };
+    } | {
+      type: 'webhook';
+      config: {
+      path: string;
+      secret?: string;
+    };
+    } | {
+      type: 'cron';
+      config: {
+      /** @minLength 1 */
+      name: string;
+      /** @minLength 1 */
+      schedule: string;
+      timezone?: string;
+      /**
+         * @minLength 1
+         * @maxLength 4096
+         */
+      prompt: string;
+      external_key?: string;
+      catch_up?: 'all' | 'most_recent' | 'skip';
+      /**
+         * @minimum 1
+         * @maximum 604800
+         */
+      max_catch_up_age_seconds?: number;
+    };
+    } | {
+      type: 'chat';
+      config: {
+      require_auth: boolean;
+    };
+    } | {
+      type: 'mcp';
+      config: { [key: string]: unknown };
+    };
+
+    export type PatchedAgentRevisionSpecToolsItem = {
+      kind: 'native';
+      id: string;
+      requires_approval?: boolean;
+      approval_policy?: {
+      /** @minItems 1 */
+      approvers?: ('team_admins' | 'session_principal')[];
+      allow_edit?: boolean;
+      /**
+         * @minimum 60000
+         * @maximum 604800000
+         */
+      ttl_ms?: number;
+      allow_agent_approver?: boolean;
+    };
+    } | {
+      kind: 'custom';
+      id: string;
+      path: string;
+      requires_approval?: boolean;
+      approval_policy?: {
+      /** @minItems 1 */
+      approvers?: ('team_admins' | 'session_principal')[];
+      allow_edit?: boolean;
+      /**
+         * @minimum 60000
+         * @maximum 604800000
+         */
+      ttl_ms?: number;
+      allow_agent_approver?: boolean;
+    };
+    } | {
+      kind: 'custom_template';
+      from_template: string;
+      alias: string;
+      /** @minimum 0 */
+      version?: number;
+    } | {
+      kind: 'client';
+      /** @minLength 1 */
+      id: string;
+      /** @minLength 1 */
+      description: string;
+      args_schema?: { [key: string]: unknown };
+      required?: boolean;
+      /**
+         * @minimum 1
+         * @maximum 600000
+         */
+      timeout_ms?: number;
+      interactive?: boolean;
+    };
+
+    export type PatchedAgentRevisionSpecMcpsItemAuth = {
+      integration?: string;
+    };
+
+    export type PatchedAgentRevisionSpecMcpsItemHeaders = {[key: string]: string};
+
+    export type PatchedAgentRevisionSpecMcpsItemToolsItem = string | {
+      /** @minLength 1 */
+      name: string;
+      requires_approval?: boolean;
+      approval_policy?: {
+      /** @minItems 1 */
+      approvers?: ('team_admins' | 'session_principal')[];
+      allow_edit?: boolean;
+      /**
+         * @minimum 60000
+         * @maximum 604800000
+         */
+      ttl_ms?: number;
+      allow_agent_approver?: boolean;
+    };
+    };
+
+    export type PatchedAgentRevisionSpecMcpsItem = {
+      /** @minLength 1 */
+      id: string;
+      url: string;
+      auth?: PatchedAgentRevisionSpecMcpsItemAuth;
+      secrets?: string[];
+      headers?: PatchedAgentRevisionSpecMcpsItemHeaders;
+      tools?: PatchedAgentRevisionSpecMcpsItemToolsItem[];
+    };
+
+    export type PatchedAgentRevisionSpecSkillsItem = {
+      id: string;
+      path: string;
+      description?: string;
+      from_template?: string;
+      alias?: string;
+      /** @minimum 0 */
+      version?: number;
+    };
+
+    export type PatchedAgentRevisionSpecLimits = {
+      /**
+         * @maximum 2147483647
+         * @exclusiveMinimum 0
+         */
+      max_turns: number;
+      /**
+         * @maximum 2147483647
+         * @exclusiveMinimum 0
+         */
+      max_tool_calls: number;
+      /**
+         * @maximum 2147483647
+         * @exclusiveMinimum 0
+         */
+      max_wall_seconds: number;
+      /**
+         * @maximum 200000
+         * @exclusiveMinimum 0
+         */
+      max_output_tokens?: number;
+    };
+
+    export type PatchedAgentRevisionSpecAuthModesItem = {
+      type: 'public';
+      acknowledge_public_exposure: true;
+    } | {
+      type: 'oauth';
+      /** @minLength 1 */
+      issuer: string;
+      scopes?: string[];
+    } | {
+      type: 'pat';
+    } | {
+      type: 'jwt';
+      /** @minLength 1 */
+      issuer_secret_ref: string;
+    } | {
+      type: 'shared_secret';
+      /** @minLength 1 */
+      header: string;
+    } | {
+      type: 'posthog_internal';
+    };
+
+    export type PatchedAgentRevisionSpecAuth = {
+      modes?: PatchedAgentRevisionSpecAuthModesItem[];
+    };
+
+    export type PatchedAgentRevisionSpecReasoning = typeof PatchedAgentRevisionSpecReasoning[keyof typeof PatchedAgentRevisionSpecReasoning];
+
+
+    export const PatchedAgentRevisionSpecReasoning = {
+      Minimal: 'minimal',
+      Low: 'low',
+      Medium: 'medium',
+      High: 'high',
+      Xhigh: 'xhigh',
+    } as const;
+
+    export type PatchedAgentRevisionSpec = {
+      /** @minLength 1 */
+      model: string;
+      triggers: PatchedAgentRevisionSpecTriggersItem[];
+      tools: PatchedAgentRevisionSpecToolsItem[];
+      mcps: PatchedAgentRevisionSpecMcpsItem[];
+      skills: PatchedAgentRevisionSpecSkillsItem[];
+      integrations: string[];
+      secrets: string[];
+      limits: PatchedAgentRevisionSpecLimits;
+      entrypoint: string;
+      auth: PatchedAgentRevisionSpecAuth;
+      reasoning?: PatchedAgentRevisionSpecReasoning;
+    };
+
+    /**
+     * Resolved creator (id, first_name, email) from `created_by_id`, or null if unset or the user was deleted.
+     * @nullable
+     */
+    export type PatchedAgentRevisionCreatedBy = {
+      readonly id?: number;
+      readonly first_name?: string;
+      readonly email?: string;
+    } | null;
+
+    export interface PatchedAgentRevision {
+      readonly id?: string;
+      readonly application?: string;
+      /** @nullable */
+      parent_revision?: string | null;
+      readonly state?: AgentRevisionStateEnum;
+      bundle_uri?: string;
+      /** @nullable */
+      readonly bundle_sha256?: string | null;
+      spec?: PatchedAgentRevisionSpec;
+      /** @nullable */
+      readonly created_by_id?: number | null;
+      /**
+         * Resolved creator (id, first_name, email) from `created_by_id`, or null if unset or the user was deleted.
+         * @nullable
+         */
+      readonly created_by?: PatchedAgentRevisionCreatedBy;
+      readonly created_at?: string;
+      readonly updated_at?: string;
     }
 
     export interface PatchedAlert {
@@ -32065,34 +33314,6 @@ export namespace Schemas {
       custom_tags?: PatchedSessionSummariesConfigCustomTags;
     }
 
-    /**
-     * Per-(team, skill) scout config: schedule, enablement, and emit posture.
-
-    One row per `signals-scout-*` skill on the team. The coordinator auto-creates a row
-    when it discovers a scout skill; this serializer lets agents tune the row.
-     */
-    export interface PatchedSignalScoutConfig {
-      readonly id?: string;
-      /** The `signals-scout-*` skill this config controls. Set at creation, not editable. */
-      readonly skill_name?: string;
-      /** Whether this scout runs on its schedule. Disabled scouts are skipped by the coordinator. */
-      enabled?: boolean;
-      /** Whether the scout writes findings to the inbox. False = dry-run: it runs and logs but emits nothing. */
-      emit?: boolean;
-      /**
-         * Minutes between runs (10–43200). The scout runs once this interval has elapsed since its last run.
-         * @minimum 10
-         * @maximum 43200
-         */
-      run_interval_minutes?: number;
-      /**
-         * When the coordinator last dispatched this scout. Null if it has never run.
-         * @nullable
-         */
-      readonly last_run_at?: string | null;
-      readonly created_at?: string;
-    }
-
     export interface PatchedSignalSourceConfig {
       readonly id?: string;
       source_product?: SourceProductEnum;
@@ -35496,50 +36717,6 @@ export namespace Schemas {
       max_proxy_records: number;
     }
 
-    export interface PullRequestListItem {
-      /** The pull request author. */
-      author: Author;
-      /** Repository the pull request belongs to. */
-      repo: RepoRef;
-      /** CI status from the latest workflow runs on the head SHA. */
-      ci: CIStatusRollup;
-      /** Pull request number within the repository. */
-      number: number;
-      /** Pull request title. */
-      title: string;
-      /** Derived state: 'open', 'closed', or 'merged'.
-
-      * `open` - OPEN
-      * `closed` - CLOSED
-      * `merged` - MERGED */
-      state: EngineeringAnalyticsPRStateEnum;
-      /** True if the pull request is a draft. */
-      is_draft: boolean;
-      /** When the pull request was opened. */
-      created_at: string;
-      /**
-         * When the pull request was merged, or null.
-         * @nullable
-         */
-      merged_at: string | null;
-      /**
-         * Coarse open-to-merge time in seconds (merged_at - created_at; fuses draft and ready-for-review time). Null until merged.
-         * @nullable
-         */
-      open_to_merge_seconds: number | null;
-      /** GitHub label names on the pull request. */
-      labels: string[];
-    }
-
-    export interface PullRequestList {
-      /** Pull requests, newest first, capped at `limit`. */
-      items: PullRequestListItem[];
-      /** True when more pull requests match than the cap; `items` is the newest `limit` rows and the aggregate counts in ci_cards can exceed it. */
-      truncated: boolean;
-      /** Maximum number of pull requests returned in `items`. */
-      limit: number;
-    }
-
     /**
      * * `ios` - iOS
     * `android` - Android
@@ -38440,6 +39617,29 @@ export namespace Schemas {
     }
 
     /**
+     * Body shape for AgentApplicationViewSet.env_keys_set — single secret upsert.
+
+    The view merges `{KEY: value}` into the existing encrypted env block
+    without touching other keys, so callers can set or rotate one secret
+    without needing to read the whole block back.
+     */
+    export interface SetEnvKeyRequest {
+      value: string;
+    }
+
+    export type SetEnvRequestEnv = {[key: string]: string};
+
+    /**
+     * Body shape for AgentApplicationViewSet.set_env.
+
+    `env` is a JSON object of string→string. The view encrypts it via the
+    same Fernet schedule the worker uses to decrypt.
+     */
+    export interface SetEnvRequest {
+      env: SetEnvRequestEnv;
+    }
+
+    /**
      * * `trace` - trace
     * `debug` - debug
     * `info` - info
@@ -38532,34 +39732,6 @@ export namespace Schemas {
          * @maximum 100000
          */
       snooze_for?: number;
-    }
-
-    /**
-     * Per-(team, skill) scout config: schedule, enablement, and emit posture.
-
-    One row per `signals-scout-*` skill on the team. The coordinator auto-creates a row
-    when it discovers a scout skill; this serializer lets agents tune the row.
-     */
-    export interface SignalScoutConfig {
-      readonly id: string;
-      /** The `signals-scout-*` skill this config controls. Set at creation, not editable. */
-      readonly skill_name: string;
-      /** Whether this scout runs on its schedule. Disabled scouts are skipped by the coordinator. */
-      enabled?: boolean;
-      /** Whether the scout writes findings to the inbox. False = dry-run: it runs and logs but emits nothing. */
-      emit?: boolean;
-      /**
-         * Minutes between runs (10–43200). The scout runs once this interval has elapsed since its last run.
-         * @minimum 10
-         * @maximum 43200
-         */
-      run_interval_minutes?: number;
-      /**
-         * When the coordinator last dispatched this scout. Null if it has never run.
-         * @nullable
-         */
-      readonly last_run_at: string | null;
-      readonly created_at: string;
     }
 
     /**
@@ -38675,65 +39847,6 @@ export namespace Schemas {
       slack_notification_min_priority?: AutonomyPriorityEnum | BlankEnum | null;
       readonly created_at: string;
       readonly updated_at: string;
-    }
-
-    /**
-     * Full LLM-generated summary JSON. Contains `segments` (chronological journey segments), `key_actions` (per-segment events with `abandonment` / `confusion` / `exception` flags — the structured source of session-level problems), `segment_outcomes`, and `session_outcome`. Video-based runs additionally include a `sentiment` block.
-     */
-    export type SingleSessionSummarySummary = { [key: string]: unknown };
-
-    /**
-     * Optional context passed to the summary at generation time (e.g. `focus_area`).
-     * @nullable
-     */
-    export type SingleSessionSummaryExtraSummaryContext = {
-      readonly focus_area?: string;
-    } | null;
-
-    /**
-     * `SessionSummaryRunMeta` — model used, whether video-based visual confirmation was applied, and visual-confirmation event-to-asset mappings.
-     * @nullable
-     */
-    export type SingleSessionSummaryRunMetadata = { [key: string]: unknown } | null;
-
-    /**
-     * Full session summary, including the generated `summary` JSON content.
-     */
-    export interface SingleSessionSummary {
-      readonly id: string;
-      /** Session replay ID */
-      readonly session_id: string;
-      /**
-         * Distinct ID of the session's user
-         * @nullable
-         */
-      readonly distinct_id: string | null;
-      /**
-         * Session start time
-         * @nullable
-         */
-      readonly session_start_time: string | null;
-      /**
-         * Session duration in seconds
-         * @nullable
-         */
-      readonly session_duration: number | null;
-      /** Full LLM-generated summary JSON. Contains `segments` (chronological journey segments), `key_actions` (per-segment events with `abandonment` / `confusion` / `exception` flags — the structured source of session-level problems), `segment_outcomes`, and `session_outcome`. Video-based runs additionally include a `sentiment` block. */
-      readonly summary: SingleSessionSummarySummary;
-      /** Event IDs (capped at 100) where exceptions occurred during the session — extracted from the summary for searchability. */
-      readonly exception_event_ids: readonly string[];
-      /**
-         * Optional context passed to the summary at generation time (e.g. `focus_area`).
-         * @nullable
-         */
-      readonly extra_summary_context: SingleSessionSummaryExtraSummaryContext;
-      /**
-         * `SessionSummaryRunMeta` — model used, whether video-based visual confirmation was applied, and visual-confirmation event-to-asset mappings.
-         * @nullable
-         */
-      readonly run_metadata: SingleSessionSummaryRunMetadata;
-      readonly created_at: string;
-      readonly created_by: UserBasic | null;
     }
 
     export interface SlackChannel {
@@ -41079,31 +42192,56 @@ export namespace Schemas {
       results: WidgetCatalogEntry[];
     }
 
-    export interface WorkflowHealthItem {
-      /** GitHub Actions workflow name. */
-      workflow_name: string;
-      /** Total runs started in the window. */
-      run_count: number;
-      /**
-         * Fraction of completed runs that succeeded (0-1). Null if no completed runs.
-         * @nullable
-         */
-      success_rate: number | null;
-      /**
-         * Median duration of completed runs, in seconds. Null if none completed.
-         * @nullable
-         */
-      p50_seconds: number | null;
-      /**
-         * 95th-percentile duration of completed runs, in seconds. Null if none completed.
-         * @nullable
-         */
-      p95_seconds: number | null;
-      /**
-         * When the most recent run with conclusion 'failure' started, or null.
-         * @nullable
-         */
-      last_failure_at: string | null;
+    /**
+     * Body shape for PUT /revisions/<id>/agent_md/.
+     */
+    export interface WriteAgentMdRequest {
+      content: string;
+    }
+
+    /**
+     * Body shape for PUT /revisions/<id>/skills/<skill_id>/. The body is stored
+    at the canonical `skills/<skill_id>/SKILL.md` path in the bundle.
+     */
+    export interface WriteSkillRequest {
+      /** One-line summary shown in the skill index; the model uses it to decide when to load the skill. */
+      description: string;
+      /** The skill's full markdown body, stored at `skills/<skill_id>/SKILL.md`. */
+      body: string;
+    }
+
+    export type WriteSpecRequestSpec = { [key: string]: unknown };
+
+    /**
+     * Body shape for PUT /revisions/<id>/spec/. The body's `spec` object
+    is the author-facing slice (skills/tools are server-derived at freeze).
+     */
+    export interface WriteSpecRequest {
+      spec: WriteSpecRequestSpec;
+    }
+
+    export type WriteToolRequestArgsSchema = { [key: string]: unknown };
+
+    /**
+     * Body shape for PUT /revisions/<id>/tools/<tool_id>/.
+     */
+    export interface WriteToolRequest {
+      description: string;
+      args_schema: WriteToolRequestArgsSchema;
+      source: string;
+    }
+
+    export type WriteTypedBundleRequestSpec = { [key: string]: unknown };
+
+    /**
+     * Body shape for PUT /revisions/<id>/bundle/ — the full-replace typed
+    payload. See docs/agent-platform/plans/typed-bundle-authoring-api.md §3.
+     */
+    export interface WriteTypedBundleRequest {
+      agent_md: string;
+      skills?: WriteSkillRequest[];
+      tools?: WriteToolRequest[];
+      spec: WriteTypedBundleRequestSpec;
     }
 
     export interface _CompareFilter {
@@ -46848,6 +47986,249 @@ export namespace Schemas {
     was_impersonated?: boolean | null;
     };
 
+    export type AgentApplicationsListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    };
+
+    export type AgentMemoryListFilesParams = {
+    /**
+     * Optional path prefix to scope the list, e.g. 'incidents/'.
+     */
+    prefix?: string;
+    };
+
+    export type AgentMemoryGetFileParams = {
+    /**
+     * Memory path returned by the list endpoint, e.g. 'incidents/db.md'.
+     */
+    path: string;
+    };
+
+    export type AgentMemoryUpdateFileParams = {
+    /**
+     * Memory path to update.
+     */
+    path: string;
+    };
+
+    export type AgentMemoryDeleteFileParams = {
+    /**
+     * Memory path to delete.
+     */
+    path: string;
+    };
+
+    export type AgentMemorySearchParams = {
+    /**
+     * Max results (default 10, max 100).
+     */
+    limit?: number;
+    /**
+     * Optional path prefix to scope the search.
+     */
+    prefix?: string;
+    /**
+     * Search cue — plain natural language is fine.
+     */
+    q: string;
+    };
+
+    export type AgentMemoryReadTableParams = {
+    /**
+     * Max rows to return (default 500, max 5000).
+     */
+    limit?: number;
+    };
+
+    export type AgentApplicationsRevisionsListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    };
+
+    export type AgentApplicationsApprovalsListParams = {
+    limit?: number;
+    offset?: number;
+    /**
+     * Filter by approval state. Comma-separated list accepted. Valid values: queued, approving, dispatched, dispatched_failed, rejected, expired. Defaults to all states.
+     */
+    state?: string;
+    };
+
+    export type AgentApplicationsPreviewProxyGetParams = {
+    format?: AgentApplicationsPreviewProxyGetFormat;
+    /**
+     * Target draft revision. Must belong to this application and not be live.
+     */
+    revision_id: string;
+    };
+
+    export type AgentApplicationsPreviewProxyGetFormat = typeof AgentApplicationsPreviewProxyGetFormat[keyof typeof AgentApplicationsPreviewProxyGetFormat];
+
+
+    export const AgentApplicationsPreviewProxyGetFormat = {
+      Json: 'json',
+      Sse: 'sse',
+    } as const;
+
+    export type AgentApplicationsPreviewProxyParams = {
+    format?: AgentApplicationsPreviewProxyFormat;
+    /**
+     * Target draft revision. Must belong to this application and not be live.
+     */
+    revision_id: string;
+    };
+
+    export type AgentApplicationsPreviewProxyFormat = typeof AgentApplicationsPreviewProxyFormat[keyof typeof AgentApplicationsPreviewProxyFormat];
+
+
+    export const AgentApplicationsPreviewProxyFormat = {
+      Json: 'json',
+      Sse: 'sse',
+    } as const;
+
+    export type AgentApplicationsPreviewTokenParams = {
+    /**
+     * Target draft revision. Must belong to this application and not be live.
+     */
+    revision_id: string;
+    };
+
+    export type AgentApplicationsSessionsListParams = {
+    /**
+     * ISO datetime — return sessions with created_at >= this.
+     */
+    created_after?: string;
+    /**
+     * ISO datetime — return sessions with created_at <= this.
+     */
+    created_before?: string;
+    limit?: number;
+    offset?: number;
+    /**
+     * Only return sessions started against this specific revision.
+     */
+    revision_id?: string;
+    /**
+     * Filter by session state. Comma-separated list accepted (e.g. `completed,failed`). Valid values: queued, running, completed, closed, cancelled, failed.
+     */
+    state?: string;
+    };
+
+    export type AgentApplicationsSessionsRetrieveParams = {
+    /**
+     * If set, return only the most recent N messages from the conversation. `usage_total` is still computed over the full session — only the transcript is trimmed. The response includes `conversation_trimmed: true` and `conversation_total_turns` so the caller knows how much was hidden.
+     */
+    last_n?: number;
+    };
+
+    export type AgentApplicationsSessionLogsParams = {
+    /**
+     * Only return entries after this ISO 8601 timestamp.
+     */
+    after?: string;
+    /**
+     * Only return entries before this ISO 8601 timestamp.
+     */
+    before?: string;
+    /**
+     * Filter logs to a specific execution instance.
+     * @minLength 1
+     */
+    instance_id?: string;
+    /**
+     * Comma-separated log levels to include, e.g. 'WARN,ERROR'. Valid levels: DEBUG, LOG, INFO, WARN, ERROR.
+     * @minLength 1
+     */
+    level?: string;
+    /**
+     * Maximum number of log entries to return (1-500, default 50).
+     * @minimum 1
+     * @maximum 500
+     */
+    limit?: number;
+    /**
+     * Case-insensitive substring search across log messages.
+     * @minLength 1
+     */
+    search?: string;
+    };
+
+    export type AgentApplicationsStatsParams = {
+    /**
+     * ISO datetime — counts spend + session totals from this point forward. Defaults to 24h ago.
+     */
+    since?: string;
+    };
+
+    export type AgentFleetApprovalsListParams = {
+    /**
+     * Optional agent UUID — narrows the listing to one application.
+     */
+    agent_id?: string;
+    limit?: number;
+    offset?: number;
+    /**
+     * Filter by approval state. Comma-separated list accepted. Valid values: queued, approving, dispatched, dispatched_failed, rejected, expired. Defaults to all states.
+     */
+    state?: string;
+    };
+
+    export type AgentFleetLiveSessionsParams = {
+    /**
+     * Cap on returned sessions (default 100, max 500).
+     */
+    limit?: number;
+    };
+
+    export type AgentFleetStatsParams = {
+    /**
+     * ISO datetime — counts spend + session totals from this point forward. Defaults to 24h ago.
+     */
+    since?: string;
+    };
+
+    export type AiGatewayLedgerListParams = {
+    /**
+     * Opaque keyset cursor returned by a prior request.
+     */
+    cursor?: string;
+    /**
+     * Page size (default 50, max 200).
+     */
+    limit?: number;
+    /**
+     * Filter to entries whose reference_id starts with this prefix. Use 'agent:<session_id>:' to scope to one session.
+     */
+    reference_id_prefix?: string;
+    /**
+     * Filter to entries of a single transaction type.
+     */
+    transaction_type?: AiGatewayLedgerListTransactionType;
+    };
+
+    export type AiGatewayLedgerListTransactionType = typeof AiGatewayLedgerListTransactionType[keyof typeof AiGatewayLedgerListTransactionType];
+
+
+    export const AiGatewayLedgerListTransactionType = {
+      Adjustment: 'adjustment',
+      Debit: 'debit',
+      Refund: 'refund',
+      Topup: 'topup',
+    } as const;
+
     export type AlertsListParams = {
     /**
      * Optional. Restrict results to alerts created by the user with this UUID.
@@ -47905,35 +49286,6 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
-    };
-
-    export type EngineeringAnalyticsPrLifecycleParams = {
-    /**
-     * Pull request number to inspect.
-     */
-    pr_number: number;
-    /**
-     * Optional 'owner/name' repository to disambiguate when the PR number exists in more than one connected repo.
-     */
-    repo?: string;
-    };
-
-    export type EngineeringAnalyticsPullRequestsParams = {
-    /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
-     */
-    date_from?: string;
-    };
-
-    export type EngineeringAnalyticsWorkflowHealthParams = {
-    /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
-     */
-    date_from?: string;
-    /**
-     * Window end: relative or ISO8601. Defaults to now.
-     */
-    date_to?: string;
     };
 
     export type EnvironmentsListParams = {
@@ -51557,62 +52909,6 @@ export namespace Schemas {
      */
     offset?: number;
     };
-
-    export type SingleSessionSummariesListParams = {
-    /**
-     * Filter to summaries triggered by a specific user, identified by `User.uuid`.
-     */
-    created_by?: string;
-    /**
-     * Inclusive lower bound on `created_at`, accepts relative shorthand like `-7d`.
-     */
-    date_from?: string;
-    /**
-     * Inclusive upper bound on `created_at`, accepts relative shorthand like `-1d`.
-     */
-    date_to?: string;
-    /**
-     * Filter to summaries for a single user (the session's `distinct_id`).
-     */
-    distinct_id?: string;
-    /**
-     * When true, only summaries that surfaced one or more exception events; when false, only summaries without exceptions.
-     */
-    has_exceptions?: boolean;
-    /**
-     * When true, only summaries produced via the video-based visual-confirmation workflow.
-     */
-    has_visual_confirmation?: boolean;
-    /**
-     * Number of results to return per page.
-     */
-    limit?: number;
-    /**
-     * The initial index from which to return the results.
-     */
-    offset?: number;
-    /**
-     * Ordering field, defaults to `-created_at` (most recent first). Allowed: `created_at`, `session_start_time`, `session_duration` (prefix with `-` for descending).
-     */
-    order?: string;
-    /**
-     * Filter by the summary's recorded `session_outcome.success` field. `success` for true, `failure` for false, `unknown` for summaries without an outcome.
-     */
-    outcome?: SingleSessionSummariesListOutcome;
-    /**
-     * Comma-separated list of session IDs to restrict the result to (uses the `(team, session_id)` index).
-     */
-    session_ids?: string;
-    };
-
-    export type SingleSessionSummariesListOutcome = typeof SingleSessionSummariesListOutcome[keyof typeof SingleSessionSummariesListOutcome];
-
-
-    export const SingleSessionSummariesListOutcome = {
-      Failure: 'failure',
-      Success: 'success',
-      Unknown: 'unknown',
-    } as const;
 
     export type SubscriptionsListParams = {
     /**

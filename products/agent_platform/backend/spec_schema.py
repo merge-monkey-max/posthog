@@ -36,6 +36,30 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+# Shared `approval_policy` block — referenced from every tool variant that
+# can be approval-gated (native + custom + MCP entries). Mirror
+# `ApprovalPolicySchema` in services/agent-shared/src/spec/spec.ts.
+_APPROVAL_POLICY_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "approvers": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "string", "enum": ["team_admins", "session_principal"]},
+            "default": ["team_admins"],
+        },
+        "allow_edit": {"type": "boolean", "default": False},
+        "ttl_ms": {
+            "type": "integer",
+            "minimum": 60000,
+            "maximum": 7 * 24 * 60 * 60 * 1000,
+            "default": 24 * 60 * 60 * 1000,
+        },
+        "allow_agent_approver": {"type": "boolean", "default": False},
+    },
+    "additionalProperties": False,
+}
+
 _AGENT_SPEC_JSON_SCHEMA_RAW: dict[str, Any] = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
@@ -55,6 +79,9 @@ _AGENT_SPEC_JSON_SCHEMA_RAW: dict[str, Any] = {
                                 "properties": {
                                     "channel_id": {"type": "string"},
                                     "mention_only": {"default": False, "type": "boolean"},
+                                    "auto_resume_threads": {"default": False, "type": "boolean"},
+                                    "allow_workspace_participants": {"default": False, "type": "boolean"},
+                                    "ack_reaction": {"type": "string"},
                                     "trusted_workspaces": {
                                         "anyOf": [
                                             {"minItems": 1, "type": "array", "items": {"type": "string"}},
@@ -62,7 +89,12 @@ _AGENT_SPEC_JSON_SCHEMA_RAW: dict[str, Any] = {
                                         ]
                                     },
                                 },
-                                "required": ["mention_only", "trusted_workspaces"],
+                                "required": [
+                                    "mention_only",
+                                    "auto_resume_threads",
+                                    "allow_workspace_participants",
+                                    "trusted_workspaces",
+                                ],
                                 "additionalProperties": False,
                             },
                         },
@@ -157,10 +189,17 @@ _AGENT_SPEC_JSON_SCHEMA_RAW: dict[str, Any] = {
             "items": {
                 "oneOf": [
                     {
+                        # Native + custom tool variants accept the same
+                        # inline approval-gating fields as MCP tool
+                        # entries (below) — see `ToolRefSchema` in
+                        # services/agent-shared/src/spec/spec.ts. Mirror
+                        # any changes there.
                         "type": "object",
                         "properties": {
                             "kind": {"type": "string", "const": "native"},
                             "id": {"type": "string"},
+                            "requires_approval": {"type": "boolean", "default": False},
+                            "approval_policy": _APPROVAL_POLICY_JSON_SCHEMA,
                         },
                         "required": ["kind", "id"],
                         "additionalProperties": False,
@@ -171,6 +210,8 @@ _AGENT_SPEC_JSON_SCHEMA_RAW: dict[str, Any] = {
                             "kind": {"type": "string", "const": "custom"},
                             "id": {"type": "string"},
                             "path": {"type": "string"},
+                            "requires_approval": {"type": "boolean", "default": False},
+                            "approval_policy": _APPROVAL_POLICY_JSON_SCHEMA,
                         },
                         "required": ["kind", "id", "path"],
                         "additionalProperties": False,
@@ -206,9 +247,10 @@ _AGENT_SPEC_JSON_SCHEMA_RAW: dict[str, Any] = {
                             "timeout_ms": {
                                 "type": "integer",
                                 "minimum": 1,
-                                "maximum": 60000,
+                                "maximum": 600000,
                                 "default": 5000,
                             },
+                            "interactive": {"type": "boolean", "default": False},
                         },
                         "required": ["kind", "id", "description"],
                         "additionalProperties": False,
@@ -219,33 +261,87 @@ _AGENT_SPEC_JSON_SCHEMA_RAW: dict[str, Any] = {
         "mcps": {
             "default": [],
             "type": "array",
+            # Single flat shape — third-party MCP server reachable over HTTP.
+            # The `kind: 'agent'` agent-to-agent variant was removed; see
+            # `docs/agent-platform/plans/agent-as-mcp-server.md` for re-add.
             "items": {
-                "oneOf": [
-                    {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "minLength": 1},
+                    "url": {"type": "string", "format": "uri"},
+                    "auth": {
                         "type": "object",
-                        "properties": {
-                            "kind": {"type": "string", "const": "agent"},
-                            "slug": {"type": "string"},
-                        },
-                        "required": ["kind", "slug"],
+                        "properties": {"integration": {"type": "string"}},
                         "additionalProperties": False,
                     },
-                    {
-                        "type": "object",
-                        "properties": {
-                            "kind": {"type": "string", "const": "external"},
-                            "url": {"type": "string", "format": "uri"},
-                            "auth": {
-                                "type": "object",
-                                "properties": {"integration": {"type": "string"}},
-                                "additionalProperties": False,
-                            },
-                            "allowlist": {"type": "array", "items": {"type": "string"}},
-                        },
-                        "required": ["kind", "url"],
-                        "additionalProperties": False,
+                    "secrets": {
+                        "default": [],
+                        "type": "array",
+                        "items": {"type": "string"},
                     },
-                ]
+                    # Author-supplied request headers stamped on every outgoing
+                    # MCP request. Values may reference `${NAME}` from
+                    # `secrets[]`; the runner substitutes the plaintext value
+                    # before opening the MCP client. Same substitution shape as
+                    # `@posthog/http-request`'s `headers` — the parallel is
+                    # intentional. Use for the bring-your-own-token case
+                    # (paste a PAT once, reference it as `${TOKEN}` in
+                    # `Authorization: 'Bearer ${TOKEN}'`).
+                    "headers": {
+                        "type": "object",
+                        "additionalProperties": {"type": "string"},
+                    },
+                    # Per-tool selection + approval gating. Bare string
+                    # = inclusion only (was allowlist[] pre-PR-7);
+                    # object form adds requires_approval +
+                    # approval_policy. See `McpToolEntrySchema` in
+                    # services/agent-shared/src/spec/spec.ts.
+                    "tools": {
+                        "type": "array",
+                        "items": {
+                            "oneOf": [
+                                {"type": "string", "minLength": 1},
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {"type": "string", "minLength": 1},
+                                        "requires_approval": {"type": "boolean", "default": False},
+                                        "approval_policy": {
+                                            "type": "object",
+                                            "properties": {
+                                                "approvers": {
+                                                    "type": "array",
+                                                    "minItems": 1,
+                                                    "items": {
+                                                        "type": "string",
+                                                        "enum": ["team_admins", "session_principal"],
+                                                    },
+                                                    "default": ["team_admins"],
+                                                },
+                                                "allow_edit": {"type": "boolean", "default": False},
+                                                "ttl_ms": {
+                                                    "type": "integer",
+                                                    "minimum": 60000,
+                                                    "maximum": 7 * 24 * 60 * 60 * 1000,
+                                                    "default": 24 * 60 * 60 * 1000,
+                                                },
+                                                "allow_agent_approver": {
+                                                    "type": "boolean",
+                                                    "default": False,
+                                                },
+                                            },
+                                            "additionalProperties": False,
+                                        },
+                                    },
+                                    "required": ["name"],
+                                    "additionalProperties": False,
+                                },
+                            ],
+                        },
+                    },
+                },
+                "required": ["id", "url"],
+                "additionalProperties": False,
             },
         },
         "skills": {
@@ -287,16 +383,25 @@ _AGENT_SPEC_JSON_SCHEMA_RAW: dict[str, Any] = {
                     "exclusiveMinimum": 0,
                     "maximum": 9007199254740991,
                 },
+                "max_output_tokens": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 200000,
+                },
             },
             "required": ["max_turns", "max_tool_calls", "max_wall_seconds"],
             "additionalProperties": False,
         },
         "entrypoint": {"default": "agent.md", "type": "string"},
         "auth": {
-            # Nested object default removed — Orval's codegen stringifies
-            # `[{"type": "public"}]` as `[object Object]` in the generated
-            # zod file. The `modes` field has its own leaf default below,
-            # which is what actually applies in practice.
+            # No defaults at this level or below — Orval emits the default
+            # value as a plain TS literal whose inferred type widens
+            # `{type: 'public'}` to `{type: string}`, which then fails to
+            # satisfy the generated discriminated-union zod schema. The
+            # runtime default still applies via the node-side
+            # `AuthConfigSchema.default({ modes: [{ type: 'posthog_internal' }] })`
+            # in services/agent-shared/src/spec/spec.ts — closed by default.
+            # Public is opt-in and requires `acknowledge_public_exposure: true`.
             "type": "object",
             "properties": {
                 "modes": {
@@ -304,14 +409,22 @@ _AGENT_SPEC_JSON_SCHEMA_RAW: dict[str, Any] = {
                     # request wins. See `AuthModeSchema` in
                     # services/agent-shared/src/spec/spec.ts for the full
                     # contract and the credential-broker design.
-                    "default": [{"type": "public"}],
                     "type": "array",
                     "items": {
                         "oneOf": [
                             {
+                                # Public exposure is intentionally opt-in and noisy.
+                                # `acknowledge_public_exposure: true` is required to
+                                # surface the choice in UIs and to gate AI-authored
+                                # specs against accidentally opening agents to the
+                                # internet. Mirrors `AuthModeSchema` in
+                                # services/agent-shared/src/spec/spec.ts.
                                 "type": "object",
-                                "properties": {"type": {"type": "string", "const": "public"}},
-                                "required": ["type"],
+                                "properties": {
+                                    "type": {"type": "string", "const": "public"},
+                                    "acknowledge_public_exposure": {"type": "boolean", "const": True},
+                                },
+                                "required": ["type", "acknowledge_public_exposure"],
                                 "additionalProperties": False,
                             },
                             {
@@ -433,3 +546,74 @@ def _relax_node(node: Any) -> None:
 
 AGENT_SPEC_JSON_SCHEMA: dict[str, Any] = _AGENT_SPEC_JSON_SCHEMA_RAW
 AGENT_SPEC_JSON_SCHEMA_FOR_WRITE: dict[str, Any] = _relax_required_for_defaults(_AGENT_SPEC_JSON_SCHEMA_RAW)
+
+
+# ── Per-trigger-type required secrets ──────────────────────────────────────
+#
+# Mirrors `services/agent-shared/src/spec/trigger-secrets.ts` for the
+# Django-side validation path. Keep the two in lockstep — the slack trigger
+# handler in agent-ingress reads `SLACK_SIGNING_SECRET_KEY` and the freeze /
+# promote gate here rejects revisions whose agent's `encrypted_env` is missing
+# the same key.
+
+SLACK_SIGNING_SECRET_KEY = "SLACK_SIGNING_SECRET"
+SLACK_BOT_TOKEN_KEY = "SLACK_BOT_TOKEN"
+
+TRIGGER_REQUIRED_SECRETS: dict[str, list[dict[str, Any]]] = {
+    "chat": [],
+    "webhook": [],
+    "cron": [],
+    "mcp": [],
+    "slack": [
+        {
+            "key": SLACK_SIGNING_SECRET_KEY,
+            "label": "Slack signing secret",
+            "description": (
+                "Your Slack app's signing secret. Find it under Settings → Basic Information → "
+                "Signing Secret. Required to verify inbound Slack event signatures."
+            ),
+            "required": True,
+        },
+        {
+            "key": SLACK_BOT_TOKEN_KEY,
+            "label": "Slack bot user OAuth token",
+            "description": (
+                "Your Slack app's bot token (starts with `xoxb-`). Find it under Settings → "
+                "Install App → Bot User OAuth Token after installing the app to your workspace. "
+                "Used by native slack tools to call the Slack API."
+            ),
+            "required": True,
+        },
+    ],
+}
+
+
+def missing_required_secrets(spec: dict[str, Any], env_map: dict[str, str]) -> list[dict[str, Any]]:
+    """Walk `spec.triggers` and return the `TriggerSecretRequirement` entries
+    whose `required: True` keys aren't present in `env_map`. Empty list = OK
+    to promote. Each entry comes back with the trigger type tucked in under
+    `trigger` so the caller can render a per-trigger error message.
+
+    Pure / side-effect-free so the same helper can drive both the promote-time
+    gate and a future "what's still missing?" UI hint."""
+    out: list[dict[str, Any]] = []
+    triggers = spec.get("triggers") or []
+    if not isinstance(triggers, list):
+        return out
+    seen_keys: set[str] = set()
+    for trigger in triggers:
+        if not isinstance(trigger, dict):
+            continue
+        trigger_type = trigger.get("type")
+        if not isinstance(trigger_type, str):
+            continue
+        for requirement in TRIGGER_REQUIRED_SECRETS.get(trigger_type, []):
+            if not requirement.get("required"):
+                continue
+            key = requirement["key"]
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            if not env_map.get(key):
+                out.append({**requirement, "trigger": trigger_type})
+    return out

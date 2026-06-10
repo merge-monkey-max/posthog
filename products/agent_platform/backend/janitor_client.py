@@ -5,16 +5,15 @@ actually owns BundleStore (FS in dev, S3 in prod).
 
 Auth is a short-lived, audience-bound HS256 JWT minted per call and sent as
 `x-internal-secret`. Signed with `settings.AGENT_INTERNAL_SIGNING_KEY` (the
-same key Django uses for any future ingress preview tokens, scoped by `aud`).
-Endpoints are documented in services/agent-janitor/src/server.ts.
+same key Django uses for ingress preview tokens, scoped by `aud`). Endpoints
+are documented in services/agent-janitor/src/server.ts.
 
-Configured via one env var:
-    AGENT_JANITOR_URL          base URL (default: http://localhost:3031)
+Base URL comes from `settings.AGENT_JANITOR_BASE_URL` (env var of the same
+name, default http://localhost:3031).
 """
 
 from __future__ import annotations
 
-import os
 import logging
 from datetime import timedelta
 from typing import Any
@@ -40,11 +39,11 @@ class JanitorClientError(Exception):
 
 
 class JanitorClient:
-    def __init__(self, base_url: str | None = None, timeout: float = 30.0) -> None:
-        # Default matches `bin/mprocs.yaml`'s janitor `PORT=${AGENT_JANITOR_PORT:-3031}`.
-        # Keep these two in lockstep — Django + janitor must agree on the URL
-        # for the bundle proxy to work in dev without explicit env wiring.
-        self.base_url = (base_url or os.environ.get("AGENT_JANITOR_URL") or "http://localhost:3031").rstrip("/")
+    def __init__(self, base_url: str | None = None, timeout: float = 120.0) -> None:
+        # Single source of truth: `settings.AGENT_JANITOR_BASE_URL` (default
+        # http://localhost:3031, matching `bin/mprocs.yaml`'s janitor PORT).
+        # Django + janitor must agree on the URL for the bundle proxy to work.
+        self.base_url = (base_url or settings.AGENT_JANITOR_BASE_URL).rstrip("/")
         self.timeout = timeout
 
     def _headers(self) -> dict[str, str]:
@@ -80,29 +79,51 @@ class JanitorClient:
     def manifest(self, revision_id: str) -> dict:
         return self._call("GET", f"/revisions/{revision_id}/manifest")
 
-    def get_file(self, revision_id: str, path: str) -> dict:
-        return self._call("GET", f"/revisions/{revision_id}/file", params={"path": path})
+    def slack_manifest(self, revision_id: str, *, events_url: str | None, interactivity_url: str | None) -> dict:
+        params: dict[str, str] = {}
+        if events_url:
+            params["events_url"] = events_url
+        if interactivity_url:
+            params["interactivity_url"] = interactivity_url
+        return self._call("GET", f"/revisions/{revision_id}/slack-manifest", params=params)
 
-    def put_file(self, revision_id: str, path: str, content: str) -> dict:
-        return self._call(
-            "PUT",
-            f"/revisions/{revision_id}/file",
-            params={"path": path},
-            json={"content": content},
-        )
-
-    def delete_file(self, revision_id: str, path: str) -> dict:
-        return self._call("DELETE", f"/revisions/{revision_id}/file", params={"path": path})
+    # ── typed bundle authoring API ─────────────────────────────────────────
+    # See docs/agent-platform/plans/typed-bundle-authoring-api.md.
+    # The legacy file-grain methods (get_file / put_file / delete_file /
+    # put_bundle with mode) were removed; authors now write typed resources
+    # (agent_md, skills/<id>, tools/<id>) and the janitor translates to
+    # canonical S3 paths under the hood.
 
     def get_bundle(self, revision_id: str) -> dict:
+        """Read the full typed bundle: { agent_md, skills, tools, spec }."""
         return self._call("GET", f"/revisions/{revision_id}/bundle")
 
-    def put_bundle(self, revision_id: str, files: dict[str, str], mode: str = "replace") -> dict:
-        return self._call(
-            "PUT",
-            f"/revisions/{revision_id}/bundle",
-            json={"files": files, "mode": mode},
-        )
+    def put_bundle(self, revision_id: str, bundle: dict) -> dict:
+        """Full-replace the typed bundle. `bundle` carries agent_md, skills,
+        tools, spec — resources NOT in the payload are deleted."""
+        return self._call("PUT", f"/revisions/{revision_id}/bundle", json=bundle)
+
+    def put_agent_md(self, revision_id: str, content: str) -> dict:
+        return self._call("PUT", f"/revisions/{revision_id}/agent_md", json={"content": content})
+
+    def put_spec(self, revision_id: str, spec: dict) -> dict:
+        """Replace the author-facing spec slice (no skills[] / tools[])."""
+        return self._call("PUT", f"/revisions/{revision_id}/spec", json={"spec": spec})
+
+    def put_skill(self, revision_id: str, skill_id: str, skill: dict) -> dict:
+        """Upsert one skill. `skill` carries { description, body }; stored at skills/<id>/SKILL.md."""
+        return self._call("PUT", f"/revisions/{revision_id}/skills/{skill_id}", json=skill)
+
+    def delete_skill(self, revision_id: str, skill_id: str) -> dict:
+        return self._call("DELETE", f"/revisions/{revision_id}/skills/{skill_id}")
+
+    def put_tool(self, revision_id: str, tool_id: str, tool: dict) -> dict:
+        """Upsert one tool. Triggers AST shape check + esbuild compile on
+        the janitor side. `tool` carries { description, args_schema, source }."""
+        return self._call("PUT", f"/revisions/{revision_id}/tools/{tool_id}", json=tool)
+
+    def delete_tool(self, revision_id: str, tool_id: str) -> dict:
+        return self._call("DELETE", f"/revisions/{revision_id}/tools/{tool_id}")
 
     def freeze(self, revision_id: str) -> dict:
         return self._call("POST", f"/revisions/{revision_id}/freeze")
@@ -219,6 +240,26 @@ class JanitorClient:
             params["offset"] = offset
         return self._call("GET", "/approvals", params=params)
 
+    def list_approvals_for_team(
+        self,
+        team_id: int,
+        *,
+        application_id: str | None = None,
+        state: str | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> dict:
+        params: dict[str, Any] = {"team_id": team_id}
+        if application_id:
+            params["application_id"] = application_id
+        if state:
+            params["state"] = state
+        if limit is not None:
+            params["limit"] = limit
+        if offset is not None:
+            params["offset"] = offset
+        return self._call("GET", "/fleet/approvals", params=params)
+
     def get_approval(self, approval_id: str) -> dict:
         return self._call("GET", f"/approvals/{approval_id}")
 
@@ -261,6 +302,17 @@ class JanitorClient:
 
     def get_memory_tree(self, team_id: int, application_id: str) -> dict:
         return self._call("GET", f"/memory/team/{team_id}/agent/{application_id}/tree")
+
+    # Tabular reference (the @posthog/table-* tools' JSONL tables) — read-only,
+    # surfaced in the console's memory tab alongside the markdown files.
+    def list_tables(self, team_id: int, application_id: str) -> dict:
+        return self._call("GET", f"/tables/team/{team_id}/agent/{application_id}")
+
+    def read_table(self, team_id: int, application_id: str, name: str, *, limit: int | None = None) -> dict:
+        params: dict[str, Any] = {}
+        if limit:
+            params["limit"] = limit
+        return self._call("GET", f"/tables/team/{team_id}/agent/{application_id}/{name}", params=params)
 
     def read_memory_file(self, team_id: int, application_id: str, path: str) -> dict:
         # The janitor uses the URL tail (Express `:path(.*)`) for the file path,

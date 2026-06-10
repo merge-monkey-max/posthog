@@ -83,9 +83,9 @@ def encode_agent_internal_jwt(
 ) -> str:
     """HS256 JWT for trusted-service ↔ trusted-service calls in the agent platform.
 
-    Signed with `settings.AGENT_INTERNAL_SIGNING_KEY` (the same key the node
-    services verify against). Distinct from `encode_jwt` because the latter
-    signs with the user-facing JWT signing key the node services don't have.
+    Signed with `settings.AGENT_INTERNAL_SIGNING_KEY` (the same key the
+    node services verify against). Distinct from `encode_jwt` because the
+    latter signs with `SECRET_KEY` which the node services don't have.
     """
     key = settings.AGENT_INTERNAL_SIGNING_KEY
     if not key:

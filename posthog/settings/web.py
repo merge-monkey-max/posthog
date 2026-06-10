@@ -449,7 +449,6 @@ SPECTACULAR_SETTINGS = {
         #    path (drf-spectacular generates the x-spec-enum-id from the same tuples).
         # --- Model class paths (ChoiceField x-spec-enum-id hashes) ---
         "RestrictionLevelEnum": "products.dashboards.backend.models.dashboard.Dashboard.RestrictionLevel",
-        "EngineeringAnalyticsPRStateEnum": "products.engineering_analytics.backend.facade.contracts.PRState",
         "OrganizationMembershipLevelEnum": "posthog.models.organization.OrganizationMembership.Level",
         "SetupTaskId": "posthog.models.team.setup_tasks.SetupTaskId",
         "SurveyType": "products.surveys.backend.models.Survey.SurveyType",
@@ -743,19 +742,12 @@ ERROR_TRACKING_WEEKLY_DIGEST_ALLOWED_EMAILS = get_list(get_from_env("ERROR_TRACK
 
 OIDC_RSA_PRIVATE_KEY = os.getenv("OIDC_RSA_PRIVATE_KEY", "").replace("\\n", "\n")
 
-OIDC_RSA_PRIVATE_KEY_INACTIVE_1 = os.getenv("OIDC_RSA_PRIVATE_KEY_INACTIVE_1", "").replace("\\n", "\n")
-OIDC_RSA_PRIVATE_KEY_INACTIVE_2 = os.getenv("OIDC_RSA_PRIVATE_KEY_INACTIVE_2", "").replace("\\n", "\n")
-OIDC_RSA_PRIVATE_KEYS_INACTIVE = [
-    key for key in (OIDC_RSA_PRIVATE_KEY_INACTIVE_1, OIDC_RSA_PRIVATE_KEY_INACTIVE_2) if key
-]
-
 OAUTH_EXPIRED_TOKEN_RETENTION_PERIOD = 60 * 60 * 24 * 30  # 30 days
 
 OAUTH2_PROVIDER = {
     "OIDC_ENABLED": True,
     "PKCE_REQUIRED": True,  # We require PKCE for all OAuth flows - including confidential clients
     "OIDC_RSA_PRIVATE_KEY": OIDC_RSA_PRIVATE_KEY,
-    "OIDC_RSA_PRIVATE_KEYS_INACTIVE": OIDC_RSA_PRIVATE_KEYS_INACTIVE,
     "SCOPES": {
         "openid": "OpenID Connect scope",
         "profile": "Access to user's profile",
@@ -832,12 +824,21 @@ ELEMENT_STATS_DEFAULT_LIMIT = get_from_env("ELEMENT_STATS_DEFAULT_LIMIT", 50_000
 SHARING_TOKEN_GRACE_PERIOD_SECONDS = 60 * 5  # 5 minutes
 
 # Agent janitor service — Django proxies session list/detail/cancel requests to this URL.
-AGENT_JANITOR_BASE_URL = os.getenv("AGENT_JANITOR_BASE_URL", "http://localhost:3031")
+AGENT_JANITOR_BASE_URL = get_from_env("AGENT_JANITOR_BASE_URL", "http://localhost:3031")
+
+# Public base URL where agent-ingress is reachable from the outside world
+# (Slack's events callback, third-party webhooks, etc). In prod this is the
+# subdomain wired in `public-subdomain-routing.md` (e.g. `https://agents.us.posthog.com`).
+# In local dev set this to the tunnel URL from `bin/agent-tunnel` so the
+# `slack_events_url` Django returns on agent retrievals is the actual URL the
+# user pastes into their Slack app dashboard. Empty default → the field is
+# omitted from the serializer response, signalling "not externally reachable".
+AGENT_INGRESS_PUBLIC_URL = get_from_env("AGENT_INGRESS_PUBLIC_URL", "")
 
 # Shared HMAC signing key for trusted-service JWTs across the agent platform.
-# Django mints aud-scoped tokens for the janitor (authoring RPC) and ingress
-# (draft previews, when that lands); each receiving service verifies signature
-# + aud against this same key. See posthog/jwt.py:AgentInternalAudience and
+# Django mints aud-scoped tokens for the ingress (draft previews) and janitor
+# (authoring RPC); each receiving service verifies signature + aud against
+# this same key. See posthog/jwt.py:AgentInternalAudience and
 # services/agent-shared/src/runtime/internal-jwt.ts.
 #
 # Default is empty so missing config fails safe: janitor_client._headers()
@@ -845,4 +846,13 @@ AGENT_JANITOR_BASE_URL = os.getenv("AGENT_JANITOR_BASE_URL", "http://localhost:3
 # header, and the misconfiguration surfaces fast — far better than minting
 # tokens signed by a baked-in dev string that ends up dispatched to a real
 # upstream service.
-AGENT_INTERNAL_SIGNING_KEY = os.getenv("AGENT_INTERNAL_SIGNING_KEY", "")
+AGENT_INTERNAL_SIGNING_KEY = get_from_env("AGENT_INTERNAL_SIGNING_KEY", "")
+
+# ai-gateway billing read plane — Django proxies wallet + ledger reads to this URL.
+# Defaults to the well-known dev secret baked into ai-gateway/bin/start so
+# `/billing` works out of the box. Prod MUST override both via env. Mismatched
+# secret → billing returns 401 → Django surfaces 502 to the caller.
+AI_GATEWAY_BILLING_URL = get_from_env("AI_GATEWAY_BILLING_URL", "http://localhost:8089")
+AI_GATEWAY_BILLING_INTERNAL_SECRET = get_from_env(
+    "AI_GATEWAY_BILLING_INTERNAL_SECRET", "dev-local-only-secret-change-me"
+)
