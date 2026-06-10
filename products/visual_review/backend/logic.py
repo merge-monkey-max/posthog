@@ -464,6 +464,26 @@ def _get_default_branch(github: GitHubIntegration, repo_full_name: str) -> str:
     return "master"
 
 
+def _run_is_on_default_branch(repo: Repo, branch: str) -> bool:
+    """Whether this run targets the repo's GitHub default branch.
+
+    Fences the client-supplied ``is_partial`` flag: the default branch holds
+    the authoritative full baseline, so a partial run there must not skip
+    removed-baseline detection. Resolves the default branch server-side from
+    GitHub. Returns ``False`` when it can't be determined (no integration) —
+    harmless, since the baseline fetch then returns empty and removal
+    detection short-circuits regardless.
+    """
+    try:
+        github = get_github_integration_for_repo(repo)
+        if github.access_token_expired():
+            github.refresh_access_token()
+    except Exception:
+        logger.info("visual_review.no_github_integration", repo_id=str(repo.id))
+        return False
+    return branch == _get_default_branch(github, repo.repo_full_name)
+
+
 def _resolve_baselines(repo, run_type: str, branch: str) -> dict[str, str]:
     """Fetch baseline content hashes from GitHub for snapshot comparison.
 
@@ -617,6 +637,7 @@ def create_run(
     removed_identifiers: list[str] | None = None,
     purpose: str = RunPurpose.REVIEW,
     metadata: dict | None = None,
+    is_partial: bool = False,
 ) -> tuple[Run, list[dict]]:
     """
     Create a new run with its snapshots.
@@ -627,6 +648,10 @@ def create_run(
     baseline_hashes, unchanged_count, removed_identifiers are deprecated —
     the backend fetches baselines from GitHub and computes everything.
     Params kept for backward compat with older CLI versions.
+
+    is_partial tags the run as a subset (e.g. draft-PR-selective storybook); the
+    classifier then leaves baseline identifiers we didn't touch alone instead
+    of marking them as removed.
     """
     repo = get_repo(repo_id, team_id)
 
@@ -640,6 +665,7 @@ def create_run(
         snapshots,
         purpose,
         metadata,
+        is_partial,
     )
 
 
@@ -654,6 +680,7 @@ def _create_run_inner(
     snapshots,
     purpose,
     metadata,
+    is_partial: bool = False,
 ) -> tuple[Run, list[dict]]:
     # Supersede ALL old runs before inserting the new one. The unique
     # partial index on (repo, branch, run_type) WHERE superseded_by IS NULL
@@ -683,6 +710,7 @@ def _create_run_inner(
         purpose=purpose,
         total_snapshots=len(snapshots),
         metadata=metadata or {},
+        is_partial=is_partial,
     )
 
     # Fix up the sentinel pointers to reference the actual new run
@@ -863,7 +891,25 @@ def complete_run(run_id: UUID) -> Run:
         ).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now)):
             tolerated_lookup[(t.identifier, t.baseline_hash, t.alternate_hash)] = t
 
-    classifier = SnapshotClassifier(run, baseline, tolerated_lookup)
+    # is_partial is client-supplied and only suppresses removed-baseline
+    # detection. Never honor it on the default branch (authoritative full
+    # baseline), so a token can't hide deleted snapshots from the gate.
+    # On PR branches honoring the client is deliberate: the baseline file
+    # ships in the repo checkout, so any caller able to set this flag could
+    # equally forge a green run by reporting every identifier at its baseline
+    # hash — a server-side check buys nothing there. The mitigations are this
+    # default-branch fence, approval merges that never delete untouched
+    # baseline entries, and the "(partial run)" annotation on posted statuses.
+    effective_is_partial = run.is_partial
+    if effective_is_partial and _run_is_on_default_branch(repo, run.branch):
+        logger.warning(
+            "visual_review.is_partial_ignored_on_default_branch",
+            run_id=str(run.id),
+            branch=run.branch,
+        )
+        effective_is_partial = False
+
+    classifier = SnapshotClassifier(run, baseline, tolerated_lookup, is_partial=effective_is_partial)
     classifier.classify()
 
     # Update total and counts from actual RunSnapshot rows
@@ -1477,9 +1523,17 @@ def _post_commit_status(
     POST /repos/{owner}/{repo}/statuses/{sha}
 
     state: "pending", "success", "failure", "error"
+
+    Partial runs are annotated in the description: is_partial is client-supplied
+    and suppresses removed-baseline detection on PR branches, so the status must
+    disclose that the run didn't exercise the full suite — a clean partial run
+    must never be indistinguishable from a clean full run to a reviewer.
     """
     if not repo.repo_full_name:
         return
+
+    if run.is_partial:
+        description = f"{description} (partial run)"
 
     from django.conf import settings
 
