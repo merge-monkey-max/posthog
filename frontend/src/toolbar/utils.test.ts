@@ -1,6 +1,70 @@
-import { asNonEmptyString, joinWithUiHost, slashDotDataAttrUnescape } from './utils'
+import { webcrypto } from 'node:crypto'
+
+import {
+    asNonEmptyString,
+    CryptoUnsupportedError,
+    generatePKCE,
+    joinWithUiHost,
+    slashDotDataAttrUnescape,
+} from './utils'
 
 describe('utils', () => {
+    describe('generatePKCE', () => {
+        const originalSecureCtx = Object.getOwnPropertyDescriptor(window, 'isSecureContext')
+        const originalCrypto = Object.getOwnPropertyDescriptor(window, 'crypto')
+
+        const setSecureContext = (value: boolean): void => {
+            Object.defineProperty(window, 'isSecureContext', { value, configurable: true, writable: true })
+        }
+
+        const setCrypto = (value: unknown): void => {
+            Object.defineProperty(window, 'crypto', { value, configurable: true, writable: true })
+        }
+
+        afterEach(() => {
+            if (originalSecureCtx) {
+                Object.defineProperty(window, 'isSecureContext', originalSecureCtx)
+            }
+            if (originalCrypto) {
+                Object.defineProperty(window, 'crypto', originalCrypto)
+            }
+        })
+
+        it('returns a verifier and challenge in a secure context with usable SubtleCrypto', async () => {
+            setSecureContext(true)
+            setCrypto(webcrypto)
+            const { verifier, challenge } = await generatePKCE()
+            expect(typeof verifier).toBe('string')
+            expect(verifier.length).toBeGreaterThan(0)
+            expect(typeof challenge).toBe('string')
+            expect(challenge.length).toBeGreaterThan(0)
+            // base64url: no padding or non-url-safe characters
+            expect(verifier).not.toMatch(/[+/=]/)
+            expect(challenge).not.toMatch(/[+/=]/)
+        })
+
+        const unsupportedCases: Array<{ name: string; secureContext: boolean; crypto: unknown }> = [
+            { name: 'non-secure context', secureContext: false, crypto: webcrypto },
+            // Secure contexts gate `crypto.subtle`; some runtimes expose `crypto` without it.
+            {
+                name: 'crypto.subtle is undefined',
+                secureContext: true,
+                crypto: { getRandomValues: webcrypto.getRandomValues.bind(webcrypto) },
+            },
+            // A partial WebCrypto shim (e.g. React Native Web) where digest is missing.
+            {
+                name: 'SubtleCrypto.digest is not callable',
+                secureContext: true,
+                crypto: { getRandomValues: webcrypto.getRandomValues.bind(webcrypto), subtle: {} },
+            },
+        ]
+        it.each(unsupportedCases)('throws CryptoUnsupportedError when $name', async ({ secureContext, crypto }) => {
+            setSecureContext(secureContext)
+            setCrypto(crypto)
+            await expect(generatePKCE()).rejects.toBeInstanceOf(CryptoUnsupportedError)
+        })
+    })
+
     describe('asNonEmptyString', () => {
         const testCases: Array<{ input: unknown; expected: string | null }> = [
             { input: 'hello', expected: 'hello' },
