@@ -223,7 +223,7 @@ export function convertClickhouseRawEventToFilterGlobals(event: RawClickHouseEve
 }
 
 export function convertToHogFunctionFilterGlobal(
-    globals: Pick<HogFunctionInvocationGlobals, 'event' | 'person' | 'groups' | 'variables'>
+    globals: Pick<HogFunctionInvocationGlobals, 'event' | 'person' | 'groups' | 'variables' | 'record'>
 ): HogFunctionFilterGlobals {
     const elementsChain = globals.event.elements_chain ?? globals.event.properties['$elements_chain']
 
@@ -236,7 +236,9 @@ export function convertToHogFunctionFilterGlobal(
         elements_chain_ids: [] as string[],
         elements_chain_elements: [] as string[],
         timestamp: globals.event.timestamp,
-        properties: globals.event.properties,
+        // Data-warehouse rows expose their columns under `record` (the stub event keeps empty
+        // properties to avoid doubling the payload), so filters resolve against `record` first.
+        properties: globals.record ?? globals.event.properties,
         person: globals.person ? { id: globals.person.id, properties: globals.person.properties } : null,
         pdi: globals.person
             ? {

@@ -40,7 +40,12 @@ import { HogWatcherService, HogWatcherState } from './services/monitoring/hog-wa
 import { NativeDestinationExecutorService } from './services/native-destination-executor.service'
 import { SegmentDestinationExecutorService } from './services/segment-destination-executor.service'
 import { HOG_FUNCTION_TEMPLATES } from './templates'
-import { HogFunctionInvocationGlobals, HogFunctionType, MinimalLogEntry } from './types'
+import {
+    HogFunctionInvocationGlobalEvent,
+    HogFunctionInvocationGlobals,
+    HogFunctionType,
+    MinimalLogEntry,
+} from './types'
 import {
     convertToHogFunctionInvocationGlobals,
     isNativeHogFunction,
@@ -619,7 +624,7 @@ export class CdpApi {
 
             // Build a synthetic event for the scheduled run. Schedule triggers don't have a real
             // event, but the executor expects one to populate globals.event used by downstream actions.
-            const syntheticEvent: HogFunctionInvocationGlobals['event'] = {
+            const syntheticEvent: HogFunctionInvocationGlobalEvent = {
                 uuid: new UUIDT().toString(),
                 event: '$workflow_scheduled',
                 distinct_id: `workflow-${hogFlow.id}`,

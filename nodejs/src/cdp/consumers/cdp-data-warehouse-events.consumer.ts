@@ -8,6 +8,7 @@ import { HealthCheckResult, PluginsServerConfig, Team } from '../../types'
 import { parseJSON } from '../../utils/json-parse'
 import { logger } from '../../utils/logger'
 import { captureException } from '../../utils/posthog'
+import { UUIDT } from '../../utils/utils'
 import { CdpDataWarehouseEvent, CdpDataWarehouseEventSchema } from '../schema'
 import { HogFunctionInvocationPipeline } from '../services/hog-function-invocation-pipeline.service'
 import { JobQueue } from '../services/job-queue/job-queue.interface'
@@ -52,8 +53,6 @@ export class CdpDatawarehouseEventsConsumer extends CdpConsumerBase {
         if (!invocationGlobals.length) {
             return { backgroundTask: Promise.resolve(), invocations: [] }
         }
-
-        await this.groupsManager.addGroupsToGlobalsList(invocationGlobals)
 
         const invocationsToBeQueued = await this.hogFunctionPipeline.buildInvocations(invocationGlobals, {
             hogTypes: this.hogTypes,
@@ -143,22 +142,26 @@ function convertDataWarehouseEventToHogFunctionInvocationGlobals(
     const data = event.properties
     const projectUrl = `${siteUrl}/project/${team.id}`
 
-    const context: HogFunctionInvocationGlobals = {
+    // A synced warehouse row has no captured event. To avoid the optional-event noise
+    // across every consumer/executor we still hand back a stub event, but the row's
+    // columns live on `record` (templates reference {record.<column>}); the event keeps
+    // empty properties so we don't double the serialized payload. The per-row uuid lets
+    // billing dedup per trigger via the normal event-uuid path.
+    return {
         project: {
             id: team.id,
             name: team.name,
             url: projectUrl,
         },
         event: {
-            uuid: 'data-warehouse-table-uuid-do-not-use',
-            event: 'data-warehouse-table-event-do-not-use',
-            elements_chain: '', // Not applicable but left here for compatibility
-            distinct_id: 'data-warehouse-table-distinct-id-do-not-use',
-            properties: data,
+            uuid: new UUIDT().toString(),
+            event: '$data_warehouse_row_synced',
+            elements_chain: '',
+            distinct_id: '', // No person is ever attached to a synced row
+            properties: {},
             timestamp: DateTime.now().toISO(),
             url: '',
         },
+        record: data,
     }
-
-    return context
 }

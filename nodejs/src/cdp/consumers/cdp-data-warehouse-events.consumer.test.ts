@@ -98,13 +98,17 @@ describe('CdpDatawarehouseEventsConsumer', () => {
 
             expect(invocations).toHaveLength(1)
             expect(invocations[0].project.id).toBe(team.id)
-            expect(invocations[0].event.properties).toMatchObject({
+            expect(invocations[0].record).toMatchObject({
                 column1: 'value1',
                 column2: 123,
                 test_prop: 'test_value',
             })
-            expect(invocations[0].event.uuid).toBe('data-warehouse-table-uuid-do-not-use')
-            expect(invocations[0].event.event).toBe('data-warehouse-table-event-do-not-use')
+            // The synced row lives on `record`; the event is a stub with empty properties and
+            // no distinct_id, carrying a unique uuid so billing can dedup per row.
+            expect(invocations[0].event.event).toBe('$data_warehouse_row_synced')
+            expect(invocations[0].event.properties).toEqual({})
+            expect(invocations[0].event.distinct_id).toBe('')
+            expect(invocations[0].event.uuid).toEqual(expect.any(String))
         })
 
         it('should not parse events for teams without hog functions or flows', async () => {
@@ -225,7 +229,7 @@ describe('CdpDatawarehouseEventsConsumer', () => {
 
             expect(invocations).toHaveLength(1)
             expect(invocations[0].teamId).toBe(fnFetchNoFilters.team_id)
-            expect(invocations[0].state?.globals.event.properties).toMatchObject({
+            expect(invocations[0].state?.globals.record).toMatchObject({
                 column1: 'value1',
                 column2: 123,
                 test_prop: 'test_value',
@@ -293,7 +297,8 @@ describe('CdpDatawarehouseEventsConsumer', () => {
                             timestamp: expect.any(String),
                         },
                     },
-                    // Billing is per-event, not per-destination
+                    // Billing is per-row, not per-destination. The stub event carries a unique
+                    // uuid per row, so billing dedups on it just like a captured event.
                     {
                         key: null,
                         topic: 'clickhouse_app_metrics2_test',

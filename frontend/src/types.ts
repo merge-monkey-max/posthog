@@ -6854,6 +6854,10 @@ export type CyclotronJobInvocationGlobals = {
         timestamp: string
         url: string
     }
+    // A synced data-warehouse table row, keyed by column name. Set for data-warehouse-table sources.
+    // The accompanying event is a stub ($data_warehouse_row_synced) with empty properties; the row's
+    // columns live here so templates reference {record.<column>}.
+    record?: Record<string, any>
     person?: {
         id: string
         properties: Record<string, any>

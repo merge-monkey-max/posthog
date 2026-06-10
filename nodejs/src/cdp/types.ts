@@ -72,6 +72,20 @@ export type CyclotronPerson = {
     distinct_id?: string
 }
 
+export type HogFunctionInvocationGlobalEvent = {
+    /* Database fields */
+    uuid: string
+    event: string
+    distinct_id: string
+    properties: Record<string, unknown>
+    elements_chain: string
+    timestamp: string
+    captured_at?: string | null
+
+    /* Special fields in Hog */
+    url: string
+}
+
 export type HogFunctionInvocationGlobals = {
     project: {
         id: number
@@ -82,21 +96,14 @@ export type HogFunctionInvocationGlobals = {
         name: string
         url: string
     }
-    event: {
-        /* Database fields */
-        uuid: string
-        event: string
-        distinct_id: string
-        properties: Record<string, unknown>
-        elements_chain: string
-        timestamp: string
-        captured_at?: string | null
-
-        /* Special fields in Hog */
-        url: string
-    }
+    event: HogFunctionInvocationGlobalEvent
     person?: CyclotronPerson
     groups?: Record<string, GroupType>
+
+    // A synced data-warehouse table row, keyed by column name. Set for data-warehouse-table sources.
+    // Purely a UX alias: the row's columns also back filters via convertToHogFunctionFilterGlobal,
+    // while the accompanying event is a stub ($data_warehouse_row_synced) with empty properties.
+    record?: Record<string, unknown>
 
     // Unique to sources - will be modified later
     request?: {
@@ -326,7 +333,7 @@ export type CyclotronJobInvocationHogFlow = CyclotronJobInvocation & {
 }
 
 export type HogFlowInvocationContext = {
-    event: HogFunctionInvocationGlobals['event']
+    event: HogFunctionInvocationGlobalEvent
     personId?: string // Persisted person UUID, used when distinct_id is not available (e.g. batch workflows, manual person triggers)
     actionStepCount: number
     currentAction?: {
