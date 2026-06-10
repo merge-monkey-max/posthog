@@ -7,12 +7,14 @@ from posthog.utils import get_from_dict_or_attr
 from products.alerts.backend.evaluation.comparator import evaluate_threshold
 from products.alerts.backend.evaluation.contract import Extractor
 from products.alerts.backend.evaluation.detector import evaluate_with_detector, extract_detector_series
+from products.alerts.backend.evaluation.hogql import HogQLExtractor
 from products.alerts.backend.evaluation.trends import TrendsExtractor
 from products.alerts.backend.models.alert import AlertConfiguration
 
 # Each insight kind that supports alerts maps to one extractor. The comparator is shared.
 EXTRACTORS: dict[NodeKind, Extractor] = {
     NodeKind.TRENDS_QUERY: TrendsExtractor(),
+    NodeKind.HOG_QL_QUERY: HogQLExtractor(),
 }
 
 

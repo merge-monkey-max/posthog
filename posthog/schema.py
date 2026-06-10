@@ -2496,6 +2496,11 @@ class FormDismissPayload(BaseModel):
     action: Literal["dismiss_form"] = "dismiss_form"
 
 
+class FunnelConversionMetric(StrEnum):
+    CONVERSION_FROM_START = "conversion_from_start"
+    CONVERSION_FROM_PREVIOUS = "conversion_from_previous"
+
+
 class FunnelConversionWindowTimeUnit(StrEnum):
     SECOND = "second"
     MINUTE = "minute"
@@ -2699,6 +2704,13 @@ class HogLanguage(StrEnum):
     HOG_QL_EXPR = "hogQLExpr"
     HOG_TEMPLATE = "hogTemplate"
     LIQUID = "liquid"
+
+
+class HogQLAlertConfig(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    type: Literal["HogQLAlertConfig"] = "HogQLAlertConfig"
 
 
 class BounceRatePageViewMode(StrEnum):
@@ -7597,6 +7609,18 @@ class FunnelExclusionSteps(BaseModel):
     )
     funnelFromStep: int
     funnelToStep: int
+
+
+class FunnelsAlertConfig(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    funnel_step: int | None = Field(
+        default=None,
+        description=("Zero-based step index to evaluate. Null = the last step (overall conversion)."),
+    )
+    metric: FunnelConversionMetric
+    type: Literal["FunnelsAlertConfig"] = "FunnelsAlertConfig"
 
 
 class FunnelsFilterLegacy(BaseModel):
