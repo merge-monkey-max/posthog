@@ -103,8 +103,14 @@ export async function createRedisClient(
     redis
         .on('error', (error) => {
             errorCounter++
-            captureException(error)
             if (errorCounter > REDIS_ERROR_COUNTER_LIMIT) {
+                if (errorCounter === REDIS_ERROR_COUNTER_LIMIT + 1) {
+                    // Capture exactly once, the first time we give up: with
+                    // maxRetriesPerRequest: -1 'error' keeps firing on every reconnect
+                    // attempt (including throughout the graceful-kill window), so capturing
+                    // each one floods error tracking. The give-up case is the genuine incident.
+                    captureException(error)
+                }
                 logger.error(
                     '😡',
                     `${connectionId}Redis error encountered! host: ${redisHost} Enough of this, I quit!`,
