@@ -21,7 +21,7 @@ import {
 import type { batchExportConfigFormLogicType } from './batchExportConfigFormLogicType'
 import { batchExportDataLogic } from './batchExportDataLogic'
 import { DESTINATIONS } from './destinations'
-import { genericPersonEventFields } from './destinations/common'
+import { genericPersonEventFields, isSelectedCompressionOptionValid } from './destinations/common'
 import { humanizeBatchExportName } from './utils'
 
 export interface BatchExportConfigFormLogicProps {
@@ -64,6 +64,12 @@ function buildDestinationPayload(formValues: Record<string, any>): {
             continue
         }
         config[key] = value
+    }
+    // A persisted compression value can be invalid for the selected file_format (e.g. an
+    // externally-created JSONLines export still carrying a Parquet-only codec). Drop it on save so
+    // editing an unrelated field doesn't resubmit a combination the backend rejects.
+    if ('compression' in config && !isSelectedCompressionOptionValid(config.file_format, config.compression)) {
+        config.compression = null
     }
     const result: { type: string; config: Record<string, any>; integration?: any } = {
         type: destinationType,
@@ -832,6 +838,16 @@ export const batchExportConfigFormLogic = kea<batchExportConfigFormLogicType>([
         },
         setConfigurationValue: ({ name, value }) => {
             const fieldName = Array.isArray(name) ? name[0] : name
+
+            if (fieldName === 'file_format') {
+                if (values.isNew && value === 'JSONLines') {
+                    actions.setConfigurationValue('compression', null)
+                } else if (values.isNew && value === 'Parquet') {
+                    actions.setConfigurationValue('compression', 'zstd')
+                } else if (!isSelectedCompressionOptionValid(value, values.configuration.compression)) {
+                    actions.setConfigurationValue('compression', null)
+                }
+            }
 
             if (fieldName === 'interval') {
                 // if changing to day or week, set the timezone to the team's timezone if not already set
