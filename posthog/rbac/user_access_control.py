@@ -740,27 +740,23 @@ class UserAccessControl:
     def access_level_for_resource(self, resource: APIScopeObject) -> Optional[AccessControlLevel]:
         """
         Access levels are strings - the order of which is determined at run time.
-        We find all relevant access controls and then return the highest value
-        """
+        We find all relevant access controls and then return the highest value.
 
-        # Check if this resource inherits access from a parent resource
-        parent_resource = RESOURCE_INHERITANCE_MAP.get(resource)
-        if parent_resource:
-            # Use parent resource for access control checks
-            return self.access_level_for_resource(parent_resource)
+        Inheriting children (e.g. warehouse_table -> warehouse_objects) resolve as "most specific wins"
+        an explicit child rule (allow or deny) overrides the parent umbrella, and a child
+        with no rule of its own inherits the parent's level.
+        """
 
         # These are resources which we don't have resource level access controls for
         if resource == "organization" or resource == "project" or resource == "plugin":
             return default_access_level(resource)
 
-        org_membership = self._organization_membership
-
-        if not resource or not org_membership:
+        if not resource or self._organization_membership is None:
             # In any of these cases, we can't determine the access level
             return None
 
         # Org admins always have resource level access
-        if org_membership.level >= OrganizationMembership.Level.ADMIN:
+        if self.is_organization_admin:
             return highest_access_level(resource)
 
         if not self.access_controls_supported:
@@ -770,28 +766,34 @@ class UserAccessControl:
         filters = self._access_controls_filters_for_resource(resource)
         access_controls = self._get_access_controls(filters)
 
-        if not access_controls:
-            return default_access_level(resource)
+        if access_controls:
+            return max(
+                access_controls,
+                key=lambda access_control: ordered_access_levels(resource).index(access_control.access_level),
+            ).access_level
 
-        return max(
-            access_controls,
-            key=lambda access_control: ordered_access_levels(resource).index(access_control.access_level),
-        ).access_level
+        # No resource-level rules of its own, using the parent resource's rules
+        # (e.g. warehouse_table -> warehouse_objects)
+        parent_resource = RESOURCE_INHERITANCE_MAP.get(resource)
+        if parent_resource:
+            return self.access_level_for_resource(parent_resource)
+
+        # Fall back to the default if there are no access controls for either the child or parent resource
+        return default_access_level(resource)
 
     def has_access_levels_for_resource(self, resource: APIScopeObject) -> bool:
         if not self._team:
             # If there is no team, then there can't be any access controls on this resource
             return False
 
-        # Inheriting children (e.g. warehouse_view -> warehouse_objects) intentionally
-        # bypass their own resource-level rows: only the parent (umbrella) is consulted.
-        # This keeps the AC picker simple — admins configure one umbrella scope instead
-        # of N child scopes — at the cost of ignoring any standalone resource-level row
-        # written against a child. Object-level rows on the child are still honored via
-        # specific_access_level_for_object, which queries the child resource directly.
+        # Inheriting children (e.g. warehouse_table -> warehouse_objects) consult both the parent
+        # umbrella and their own resource-level rows. Object-level rows on the child are handled
+        # separately via specific_access_level_for_object.
         parent_resource = RESOURCE_INHERITANCE_MAP.get(resource)
         if parent_resource:
-            return self.has_access_levels_for_resource(parent_resource)
+            filters = self._access_controls_filters_for_resource(resource)
+            access_controls = self._get_access_controls(filters)
+            return self.has_access_levels_for_resource(parent_resource) or bool(access_controls)
 
         filters = self._access_controls_filters_for_resource(resource)
         access_controls = self._get_access_controls(filters)
