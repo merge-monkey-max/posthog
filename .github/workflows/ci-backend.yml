@@ -416,6 +416,8 @@ jobs:
                   SCHEMA_CHANGED: ${{ github.event_name != 'pull_request' || needs.changes.outputs.schema }}
                   TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.event.pull_request.base.ref) || '' }}
                   TURBO_SCM_HEAD: ${{ github.sha }}
+                  # DIAGNOSTIC (do not merge): N parallel copies of the hang-prone bucket.
+                  HANG_HUNT_COPIES: '15'
                   # Kill switch — drop comma-separated products from the matrix; empty = run all.
                   SKIP_PRODUCT_TESTS: ${{ vars.SKIP_PRODUCT_TESTS || '' }}
               run: |
@@ -593,7 +595,12 @@ jobs:
                       --reuse-db
                       ${{ needs.detect-snapshot-mode.outputs.mode == 'update' && '--snapshot-update --snapshot-warn-unused' || '' }}
                       ${{ github.ref == 'refs/heads/master' && '--store-durations --durations-path ../../.test_durations' || '' }}
-              run: pnpm turbo run backend:test ${{ matrix.filters }} --concurrency=1 --output-logs=full --force --log-order=stream ${{ matrix.pytest_args }}
+                  # Bound well below the job's timeout-minutes: on a hang, dump native stacks
+                  # of the wedged pytest process and fail the step — preserving the log that a
+                  # job-level cancellation would discard. Healthy buckets finish in 5-13 min
+                  # (hunted bucket: ~5.5 min), so 12 min only trips on a real hang.
+                  AUTOPSY_BOUND_SECONDS: '720'
+              run: .github/scripts/run-with-hang-autopsy.sh pnpm turbo run backend:test ${{ matrix.filters }} --concurrency=1 --output-logs=full --force --log-order=stream ${{ matrix.pytest_args }}
 
             - name: Upload timing data
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
