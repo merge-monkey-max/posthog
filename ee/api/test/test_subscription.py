@@ -1854,6 +1854,7 @@ class TestSubscriptionDeliveryAPI(APILicensedTest):
             assert row["content_snapshot"] == {}
             assert row["change_summary"] is None
             assert row["ai_report"] is None
+            assert row["ai_report_prompt"] == "Weekly growth recap"
         else:
             assert data["content_snapshot"]["insights"][0]["name"] == "Secret"
             assert data["change_summary"] == "Signups up 20% week over week"

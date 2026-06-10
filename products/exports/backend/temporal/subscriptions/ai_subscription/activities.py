@@ -73,7 +73,7 @@ async def _persist_ai_report(delivery_id: uuid.UUID, markdown: str, prompt: str 
         delivery.content_snapshot = {
             **(delivery.content_snapshot or {}),
             AI_REPORT_SNAPSHOT_KEY: markdown,
-            # Snapshot the prompt alongside the report so history stays meaningful after edits.
+            # prompt is None for non-AI subs; "" if cleared — omit either.
             **({AI_REPORT_PROMPT_SNAPSHOT_KEY: prompt} if prompt else {}),
         }
         delivery.save(update_fields=["content_snapshot", "last_updated_at"])
