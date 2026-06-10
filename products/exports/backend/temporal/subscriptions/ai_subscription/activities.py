@@ -28,6 +28,8 @@ from products.exports.backend.temporal.subscriptions.delivery_common import (
     deliver_slack,
 )
 from products.exports.backend.temporal.subscriptions.types import (
+    AI_REPORT_PROMPT_SNAPSHOT_KEY,
+    AI_REPORT_SNAPSHOT_KEY,
     DeliverSubscriptionInputs,
     DeliverSubscriptionResult,
     GenerateAIReportInputs,
@@ -40,12 +42,6 @@ from ee.tasks.subscriptions import _capture_delivery_failed_event
 from ee.tasks.subscriptions.auto_disable import AI_CONSENT_REVOKED_DISABLE_REASON, AI_PROMPT_INVALID_DISABLE_REASON
 
 LOGGER = get_logger(__name__)
-
-# `SubscriptionDelivery.content_snapshot` key the AI report markdown is written under by
-# `generate_ai_subscription_report` and read back by `_deliver_ai_subscription`. The markdown
-# can exceed Temporal's ~2 MiB payload cap, so it travels through Postgres by reference rather
-# than on the wire — the same pattern insight snapshots use.
-AI_REPORT_SNAPSHOT_KEY = "ai_report"
 
 # If the org's AI-credit balance isn't synced yet, reschedule roughly a billing cycle out so a
 # skipped sub still moves forward instead of re-firing every tick.
@@ -68,13 +64,18 @@ async def _load_ai_report(delivery_id: uuid.UUID) -> str | None:
     return await _read()
 
 
-async def _persist_ai_report(delivery_id: uuid.UUID, markdown: str) -> None:
+async def _persist_ai_report(delivery_id: uuid.UUID, markdown: str, prompt: str | None) -> None:
     @database_sync_to_async(thread_sensitive=False)
     def _write() -> None:
         # No DoesNotExist guard: create_delivery_record always writes this row before
         # generation runs, so a missing row is a wiring bug — let it raise loudly.
         delivery = SubscriptionDelivery.objects.get(pk=delivery_id)
-        delivery.content_snapshot = {**(delivery.content_snapshot or {}), AI_REPORT_SNAPSHOT_KEY: markdown}
+        delivery.content_snapshot = {
+            **(delivery.content_snapshot or {}),
+            AI_REPORT_SNAPSHOT_KEY: markdown,
+            # Snapshot the prompt alongside the report so history stays meaningful after edits.
+            **({AI_REPORT_PROMPT_SNAPSHOT_KEY: prompt} if prompt else {}),
+        }
         delivery.save(update_fields=["content_snapshot", "last_updated_at"])
 
     await _write()
@@ -244,7 +245,7 @@ async def generate_ai_subscription_report(inputs: GenerateAIReportInputs) -> Gen
         aborted = await auto_disable_and_return(subscription, AI_PROMPT_INVALID_DISABLE_REASON, recipient_results)
         return GenerateAIReportResult(aborted=True, recipient_results=aborted.recipient_results)
 
-    await _persist_ai_report(inputs.delivery_id, markdown)
+    await _persist_ai_report(inputs.delivery_id, markdown, subscription.prompt)
     return GenerateAIReportResult(aborted=False)
 
 
